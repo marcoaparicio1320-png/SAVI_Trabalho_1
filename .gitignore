@@ -1,6 +1,10 @@
 Trabalho1-prof
 *.ply
 
+# rust
+target
+.zed
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
