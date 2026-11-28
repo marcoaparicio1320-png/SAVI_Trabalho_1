@@ -1,212 +1,401 @@
-import copy
 import json
 from pathlib import Path
 
-import numpy as np
-import open3d as o3d
-
-
 import cv2
-from sklearn.cluster import DBSCAN
-from skimage.color import deltaE_ciede2000
-import time
-
-
+import hdbscan
+import matplotlib.pyplot as plt
 import numpy as np
 import open3d as o3d
 
+# from sklearn.cluster import DBSCAN
+from scipy.spatial import cKDTree
+from skimage.color import deltaE_ciede2000
 
-def extract_biggest_cluster(
-    cloud: o3d.geometry.PointCloud, eps: float = 0.5, min_points: int = 50
-):
-    labels = cloud.cluster_dbscan(eps=eps, min_points=min_points, print_progress=False)
-    point_clouds_group_idx = dict()
-    noise_cloud_idx = []
-    for i, group in enumerate(labels):
-        if group == -1:
-            noise_cloud_idx.append(i)
-            continue
-        group_list = point_clouds_group_idx.get(group)
-        if group_list is None:
-            point_clouds_group_idx[group] = [i]
-            continue
-        group_list.append(i)
-
-    return max(point_clouds_group_idx.values(), key=lambda x: len(x))
+from cuboid_seg import SegmentationParams, segment_cuboids, visualization
 
 
-def get_aligned_with_direction(
-    cloud: o3d.geometry.PointCloud, direction: np.ndarray, tol_radians: float = 0.05
-):
-    cloud.estimate_normals(
-        search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.02, max_nn=30)
-    )
-    normals = np.asarray(cloud.normals)
-    theta = normals @ direction.T
-    theta = np.acos(theta / np.linalg.norm(normals, axis=1))
+class UnionFind:
+    def __init__(self, n):
+        self.parent = np.arange(n)
+        self.rank = np.zeros(n, dtype=np.int32)
 
-    return np.flatnonzero((theta < tol_radians) | (theta > (np.pi - tol_radians)))
+    def find(self, x):
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return
+        if self.rank[ra] < self.rank[rb]:
+            ra, rb = rb, ra
+        self.parent[rb] = ra
+        if self.rank[ra] == self.rank[rb]:
+            self.rank[ra] += 1
 
 
-def extract_plane(
+def rgb_to_lab(rgb):
+    """rgb: (N,3) in [0,255] -> Lab (N,3), L in [0,100]."""
+    arr = np.asarray(rgb, dtype=np.float32)
+    if arr.max() > 1.0:
+        arr = arr / 255.0
+    arr = np.ascontiguousarray(arr.reshape(-1, 1, 3))
+    return cv2.cvtColor(arr, cv2.COLOR_RGB2Lab).reshape(-1, 3)
+
+
+def fit_ridge(ab_k):
+    mu = ab_k.mean(axis=0)
+    cov = np.cov(ab_k.T)
+    evals, evecs = np.linalg.eigh(cov)
+    direction = evecs[:, -1]  # principal axis
+    extent = np.sqrt(max(evals[-1], 1e-9))  # std along it
+    # project points onto the line to get along-line range
+    t = (ab_k - mu) @ direction
+    return mu, direction, extent, t.min(), t.max()
+
+
+def split_by_color(
     cloud: o3d.geometry.PointCloud,
+    downsample_size: float | None = 0.02,
+    min_cluster_size: int = 100,
+    min_samples: int = None,
+    dE_merge_thresh: float = 10.0,
     should_plot: bool = False,
-    distance_threshold=0.02,
-    ransac_n=3,
-    num_iterations=1000,
+    r3d_factor=2.5,
 ):
-    plane, plane_idx = cloud.segment_plane(
-        distance_threshold=distance_threshold,
-        ransac_n=ransac_n,
-        num_iterations=num_iterations,
+
+    # 1. Downsample
+    if downsample_size is not None:
+        down_sampled_cloud = cloud.voxel_down_sample(downsample_size)
+    else:
+        down_sampled_cloud = cloud
+    if should_plot:
+        o3d.visualization.draw_geometries([down_sampled_cloud])
+    lab = rgb_to_lab(np.asarray(down_sampled_cloud.colors) * 255.0)
+
+    # 2. HDBSCAN on ab (2D)
+    model = hdbscan.HDBSCAN(
+        min_cluster_size=min_cluster_size,
+        min_samples=min_samples,
+        core_dist_n_jobs=-1,
     )
-    plane /= np.linalg.norm(plane[:3])
+    classes = model.fit_predict(lab[:, 1:])
+    if should_plot:
+        n_cls = classes.max() + 1
+        n_noise = int((classes < 0).sum())
+        print(
+            f"[colour-seg] HDBSCAN: {n_cls} colour classes, "
+            f"{n_noise} noise pts in subsample"
+        )
+
+    # ---- 2b. absorb noise into nearest real colour class (in ab) ----
+    real = classes >= 0
+    tree_ab = cKDTree(lab[real, 1:])
+    _, nn = tree_ab.query(lab[~real, 1:], k=1)
+    classes[~real] = classes[real][nn[:]]
+
+    # # ---- 3. union-find on subsample: same colour class + spatial r3d ----
+    points_downsampled = down_sampled_cloud.points
+
+    tree3d = cKDTree(points_downsampled)
+    # nn_dist, _ = tree3d.query(points_downsampled, k=2)
+    # r3d = r3d_factor * np.median(nn_dist[:, 1])
+    # print(f"[colour-seg] r3d={r3d:.4f}")
+
+    # uf = UnionFind(len(points_downsampled))
+    # pairs = tree3d.query_ball_point(points_downsampled, r=r3d)
+    # for i, neighbour in enumerate(pairs):
+    #     ci = classes[i]
+    #     for j in neighbour:
+    #         if j > i and classes[j] == ci:
+    #             uf.union(i, j)
+
+    # roots = np.array([uf.find(i) for i in range(len(points_downsampled))])
+    # # segment id = (colour_class, spatial_component)
+    # key = classes.astype(np.int64) * (len(points_downsampled) + 1) + roots
+    # _, seg_ds = np.unique(key, return_inverse=True)
+    # print(f"[colour-seg] segments (subsample): {seg_ds.max()+1}")
+
+    # ---- 2c. merge perceptually-close classes (CIEDE2000) ----
+    K = classes.max() + 1
+    if K > 1:
+        centroids = np.array([np.median(lab[classes == k], axis=0) for k in range(K)])
+        centroids[:, 0] = 50.0  # optional; try with L first
+        dE = deltaE_ciede2000(centroids[:, None, :], centroids[None, :, :])
+        uf = UnionFind(K)
+        for i in range(K):
+            for j in range(i + 1, K):
+                if dE[i, j] < dE_merge_thresh:
+                    uf.union(i, j)
+        roots = np.array([uf.find(k) for k in range(K)])
+        _, classes = np.unique(roots[classes], return_inverse=True)
+        # print(f"[colour-seg] after ΔE merge: {classes.max()+1} classes")
+
+        ab = lab[:, 1:3]  # ridge lives in ab
+
+        # ridge-merge parameters (tune these; they have geometric meaning)
+        q_lo, q_hi = 0.005, 0.995  # robust extremes (your 1%/99% idea)
+        min_pts = 20  # skip classes too small for a stable PCA
+        parallel_cos = 0.9  # max angle between ridge directions
+        perp_eps = 2.0  # ab units; how far off-line still counts as same ridge
+        along_gap_eps = 3.0  # ab units; empty space allowed between ridge ends
+
+        ridges = []
+        for k in range(K):
+            pts = ab[classes == k]
+            if len(pts) < min_pts:
+                ridges.append(None)
+                continue
+            mu = pts.mean(axis=0)
+            cov = np.cov(pts.T)
+            evals, evecs = np.linalg.eigh(cov)
+            d = evecs[:, -1]  # principal direction
+            if d[0] < 0:  # canonical sign so cosines are comparable
+                d = -d
+            t = (pts - mu) @ d
+            t_lo = float(np.quantile(t, q_lo))
+            t_hi = float(np.quantile(t, q_hi))
+            aniso = evals[-1] / max(evals[0], 1e-9)  # high = line-like, ~1 = blob
+            ridges.append(
+                dict(mu=mu, d=d, t_lo=t_lo, t_hi=t_hi, aniso=aniso, n=len(pts))
+            )
+
+        n_line_like = sum(1 for r in ridges if r is not None and r["aniso"] > 3.0)
+        n_valid = sum(1 for r in ridges if r is not None)
+        if should_plot:
+            print(
+                f"[colour-seg] {n_line_like}/{n_valid} classes are line-like (aniso > 3)"
+            )
+
+        uf = UnionFind(K)
+        for i in range(K):
+            if ridges[i] is None:
+                continue
+            for j in range(i + 1, K):
+                if ridges[j] is None:
+                    continue
+                ri, rj = ridges[i], ridges[j]
+
+                # 1) parallel?
+                if abs(ri["d"] @ rj["d"]) < parallel_cos:
+                    continue
+
+                # common axis (both directions already sign-canonical)
+                cd = ri["d"] + rj["d"]
+                nn_ = np.linalg.norm(cd)
+                if nn_ < 1e-9:
+                    continue
+                cd = cd / nn_
+
+                # 2) collinear? perpendicular offset of rj's centroid from ri's line
+                delta = rj["mu"] - ri["mu"]
+                perp = delta - (delta @ cd) * cd
+                if np.linalg.norm(perp) > perp_eps:
+                    continue
+
+                # 3) contiguous? along-axis gap between quantile extents
+                origin = 0.5 * (ri["mu"] + rj["mu"])
+
+                def interval(r):
+                    p_lo = r["mu"] + r["t_lo"] * r["d"]
+                    p_hi = r["mu"] + r["t_hi"] * r["d"]
+                    a = (p_lo - origin) @ cd
+                    b = (p_hi - origin) @ cd
+                    return (min(a, b), max(a, b))
+
+                a_i, b_i = interval(ri)
+                a_j, b_j = interval(rj)
+                gap = max(0.0, max(a_i, a_j) - min(b_i, b_j))
+                if gap < along_gap_eps:
+                    uf.union(i, j)
+
+        roots = np.array([uf.find(k) for k in range(K)])
+        _, classes = np.unique(roots[classes], return_inverse=True)
+        if should_plot:
+            print(
+                f"[colour-seg] after ridge merge: {classes.max() + 1} classes "
+                f"(parallel_cos={parallel_cos}, perp_eps={perp_eps}, gap_eps={along_gap_eps})"
+            )
 
     if should_plot:
-        plane_cloud = cloud.select_by_index(plane_idx)
-        plane_cloud.paint_uniform_color([0, 0, 0])
-        o3d.visualization.draw_geometries([plane_cloud])
-
-    return plane_idx, plane
-
-def extract_above_table(
-    remaining_cloud: o3d.geometry.PointCloud,
-    table_plane: np.ndarray,
-    floor_plane: np.ndarray,
-    should_plot: bool = False,
-    tol_table: float = 0.02,
-):
-    vertical_direction = floor_plane[:3]
-    table_plane *= np.sign(table_plane[:3] @ vertical_direction.T)
-    table_normal = table_plane[:3]
-
-    above_table_points = np.asarray(remaining_cloud.points)
-    above_sign = -np.sign(table_plane[3] - floor_plane[3])
-    above_table_mask = (
-        (above_table_points @ table_normal.T + table_plane[3]) * above_sign
-    ) > (tol_table)
-    above_table_idx = np.flatnonzero(above_table_mask)
-
-    if should_plot:
-        print("vertical_direction:", vertical_direction.ravel())
-        print("table_normal     :", table_normal)
-        print("table_plane[3]   :", table_plane[3], " floor_plane[3]:", floor_plane[3])
-        print("s                :", np.sign(table_plane[3] - floor_plane[3]))
-    return above_table_idx
+        plot_class_colours(lab, classes)
+    # ---- 4. propagate segments to full cloud by 3D NN ----
+    points_original = np.asarray(cloud.points)
+    _, nn = tree3d.query(points_original, k=1)
+    # labels = seg_ds[nn]
+    labels = classes[nn]
+    return labels
 
 
-def extracted_seeded_cloud(
-    cloud_seed: o3d.geometry.PointCloud,
-    target_cloud: o3d.geometry.PointCloud,
-    tol: float = 0.02,
-):
-    combined = cloud_seed + target_cloud
-    n_seed = len(cloud_seed.points)
-    labels = np.asarray(combined.cluster_dbscan(eps=tol, min_points=30))
+def plot_class_colours(lab, classes):
+    """
+    lab     : (N, 3) full Lab per subsample point
+    classes : (N,)   class id per subsample point (>= 0)
+    """
+    K = classes.max() + 1
+    centroids = np.array([np.median(lab[classes == k], axis=0) for k in range(K)])
+    counts = np.bincount(classes, minlength=K)
 
-    seed_labels = labels[:n_seed]
-    seed_labels = seed_labels[seed_labels >= 0]
-    biggest_label = np.bincount(seed_labels).argmax()
+    # Lab -> sRGB for display
+    from skimage.color import lab2rgb
 
-    cluster_idx = np.flatnonzero(labels == biggest_label)
-    clusters = combined.select_by_index(cluster_idx)
+    rgb_disp = np.clip(lab2rgb(centroids[None, :, :])[0], 0, 1)  # (K, 3)
 
-    # Remove Seed Cloud
-    clusters_idx = cluster_idx[cluster_idx >= n_seed]
-    clusters = combined.select_by_index(clusters_idx)
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    return clusters
+    # --- (1) colour strip, one patch per class ---
+    ax = axes[0]
+    for k in range(K):
+        ax.add_patch(plt.Rectangle((k, 0), 1, 1, color=rgb_disp[k]))
+        ax.text(
+            k + 0.5, -0.15, f"{k}\nn={counts[k]}", ha="center", va="top", fontsize=7
+        )
+    ax.set_xlim(0, K)
+    ax.set_ylim(-0.4, 1)
+    ax.set_aspect("auto")
+    ax.axis("off")
+    ax.set_title("median colour per class")
+
+    # --- (2) ab scatter with centroids ---
+    ax = axes[1]
+    ax.scatter(lab[:, 1], lab[:, 2], c=rgb_disp[classes], s=2, alpha=0.4)
+    ax.scatter(centroids[:, 1], centroids[:, 2], c="black", s=40, marker="x")
+    for k in range(K):
+        ax.annotate(
+            str(k),
+            (centroids[k, 1], centroids[k, 2]),
+            fontsize=9,
+            xytext=(4, 4),
+            textcoords="offset points",
+        )
+    ax.set_xlabel("a")
+    ax.set_ylabel("b")
+    ax.set_title("ab distribution, X = class centroids")
+
+    plt.tight_layout()
+    plt.show()
+
+    # --- (3) print pairwise ΔE2000 for the classes, sorted ---
+    dE = deltaE_ciede2000(centroids[:, None, :], centroids[None, :, :])
+    iu = np.triu_indices(K, k=1)
+    pairs = sorted(zip(dE[iu], iu[0], iu[1]))
+    print("\npairwise ΔE2000 (ascending):")
+    for d, i, j in pairs:
+        print(f"  {i:3d} vs {j:3d}: {d:6.2f}")
 
 
-def extract_above_table_clusters(
-    cloud: o3d.geometry.PointCloud, should_plot: bool = False
-):
-    floor_idx, floor_plane = extract_plane(cloud, should_plot)
-    vertical_direction = floor_plane[:3]
+def show_color_classes(points, labels):
+    labels = np.asarray(labels)
+    uniq = np.unique(labels)
+    rng = np.random.default_rng(0)
+    palette = rng.uniform(0.2, 1.0, (len(uniq), 3))
+    lut = {c: palette[i] for i, c in enumerate(uniq)}
+    colors = np.array([lut[c] for c in labels])
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(points)
+    pcd.colors = o3d.utility.Vector3dVector(colors)
+    o3d.visualization.draw_geometries([pcd])
 
-    cloud_without_floor = cloud.select_by_index(floor_idx, invert=True)
-    original_idx = np.arange(len(cloud_without_floor.points))
 
-    vertical_idx = get_aligned_with_direction(cloud_without_floor, vertical_direction)
-    original_idx = original_idx[vertical_idx]
-    vertical_cloud = cloud_without_floor.select_by_index(vertical_idx)
-    if should_plot:
-        print("Showing cloud wihtout floor")
-        o3d.visualization.draw_geometries([cloud_without_floor], point_show_normal=True)
-        print("Showing vertical cloud")
-        o3d.visualization.draw_geometries([vertical_cloud], point_show_normal=False)
-
-    table_idx, table_plane = extract_plane(vertical_cloud, should_plot)
-    original_idx = original_idx[table_idx]
-
-    table = cloud_without_floor.select_by_index(original_idx)
-    remaining = cloud_without_floor.select_by_index(original_idx, invert=True)
-
-    tol_table = 0.02
-    above_table_idx = extract_above_table(
-        remaining, table_plane, floor_plane, should_plot, tol_table
-    )
-    above_table_cloud = remaining.select_by_index(above_table_idx)
-
-    if should_plot:
-        table.paint_uniform_color([0, 0, 0])
-        o3d.visualization.draw_geometries([table, above_table_cloud])
-
-    clusters = extracted_seeded_cloud(table, above_table_cloud, tol_table * 5)
-
-    if should_plot:
-        o3d.visualization.draw_geometries([clusters])
-
-    return clusters
-
-from cuboid_seg.cuboid_seg import pipeline, visualization
-import matplotlib.pyplot as plt
 def extract_box(cloud: o3d.geometry.PointCloud, should_plot: bool = False):
-    clusters = extract_above_table_clusters(cloud, should_plot)
+    cloud, ind = cloud.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
 
-    # clusters, ind = clusters.remove_statistical_outlier(
-    # nb_neighbors=20,
-    # std_ratio=2.0
-    # )
-    clusters = clusters.random_down_sample(0.1)
-    labels = np.asarray(clusters.cluster_dbscan(eps=0.1, min_points=100))
+    # 1. Clean outliers once on the full scene
+    cloud, _ = cloud.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
+
+    # 2. Segment by color
+    labels = split_by_color(cloud)
+    if should_plot:
+        show_color_classes(cloud.points, labels)
+
+    all_cuboids = []
 
     for label in np.unique(labels):
-        if label == -1:
-            continue
         cluster_idx = np.flatnonzero(labels == label)
-        cluster = clusters.select_by_index(cluster_idx)
-        o3d.visualization.draw_geometries([cluster])
-        result = pipeline.segment_cuboids(np.asarray(cluster.points))
-        visualization.plot_pipeline(np.asarray(cluster.points), result)
-        plt.show()  
+        cluster = cloud.select_by_index(cluster_idx)
+
+        # Adaptive voxel downsampling: aim for ~10k–15k points per cluster
+        # (auto-scales voxel size from the cluster's bounding box diagonal)
+        # diag = np.linalg.norm(cluster.get_max_bound() - cluster.get_min_bound())
+        # voxel_size = max(diag / 120.0, 1e-4)
+        # cluster = cluster.voxel_down_sample(voxel_size)
+
+        pts = np.asarray(cluster.points)
+        n_pts = len(pts)
+        # print(f"\n--- Cluster {label}: {n_pts} points (voxel={voxel_size:.4f}) ---")
+
+        # Skip clusters too small to form a valid cuboid
+        if n_pts < 150:
+            print(f"Skipping cluster {label} (fewer than 150 points)")
+            continue
+
+        # Keeps ~2.5% of cloud as the threshold (~1837 at 6k pts, ~9500 at 31k pts)
+        beta = max(1837.5, 12.25 * 0.025 * n_pts)
+        params = SegmentationParams(
+            box_penalty=beta,
+            sigma_floor_spacing=0.5,
+            patch_dist_sigmas=5.0,  # default 3.0: makes each planar patch thicker so a face won't split in two
+            patch_angle_deg=22.0,  # default 15.0: absorbs gentle depth-sensor curvature across a face
+        )
+        result = segment_cuboids(pts, params)
+
+        # Inspect pipeline log, scales, and detected boxes
+        for line in result.log:
+            print(" ", line)
+        for k, box in enumerate(result.cuboids):
+            n_box_pts = int(np.sum(result.labels == k))
+            print(
+                f"  Box {k}: dims={np.round(box.dimensions, 4)}, center={np.round(box.center, 4)}, pts={n_box_pts}"
+            )
+
+        all_cuboids.extend(result.cuboids)
+
+        if should_plot:
+            o3d.visualization.draw_geometries([cluster])
+            visualization.plot_pipeline(pts, result)
+            plt.show()
+
+    return all_cuboids
+
+
+def save_cuboids_to_json(cuboids, filepath: str = "cuboids.json") -> None:
+    data = []
+    for i, box in enumerate(cuboids):
+        # Handle both `rotation` (3x3 matrix) or `quaternion` if present
+        rot = np.asarray(box.rotation)
+        data.append(
+            {
+                "id": i,
+                "center": np.asarray(box.center).tolist(),  # [x, y, z]
+                "dimensions": np.asarray(box.dimensions).tolist(),  # [dx, dy, dz]
+                "rotation_matrix": rot.tolist(),  # 3x3 rotation matrix
+            }
+        )
+
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+    print(f"Saved {len(data)} cuboids to {filepath}")
+
 
 def main():
-    cloud_path = Path(__file__).parent / "nuvem_teste.ply"
+    file_name = [
+        "merged.ply",
+        "merged_stress.ply",
+        "merged_2iguais.ply",
+        "merged_3cores.ply",
+    ]
+    cloud_path = Path(__file__).parent / "nuvens_teste" / file_name[3]
 
     point_cloud = o3d.io.read_point_cloud(cloud_path)
     o3d.visualization.draw_geometries([point_cloud])
 
-    extract_box(point_cloud, should_plot=True)
-    # boxes = find_boxes(clusters.points, clusters.colors,
-    #                geo_eps=0.03, plane_tol=0.5, de_thresh=8.0)
-    # palette = np.array([
-    # [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
-    # [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0],
-    # [1.0, 0.5, 0.0], [0.5, 0.0, 1.0], [0.0, 0.5, 0.5],
-    # ])
+    boxes = extract_box(point_cloud, should_plot=True)
 
-    # pts = np.asarray(clusters.points)     # (N,3)
-    # geoms = []
-    # for k, b in enumerate(boxes):
-    #     idx = b['indices']                # indices into `clusters` (same array you fed find_boxes)
-    #     sub = o3d.geometry.PointCloud()
-    #     sub.points = o3d.utility.Vector3dVector(pts[idx])
-    #     sub.colors = o3d.utility.Vector3dVector(
-    #         np.tile(palette[k % len(palette)], (len(idx), 1)))
-    #     geoms.append(sub)
-
-    # o3d.visualization.draw_geometries(geoms)
+    output_path = Path(__file__).parent / "detected_boxes.json"
+    save_cuboids_to_json(boxes, output_path)
 
 
 if __name__ == "__main__":

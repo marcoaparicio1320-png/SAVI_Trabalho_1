@@ -1,5 +1,8 @@
 Trabalho1-prof
 *.ply
+.idea
+*.zip
+detected_boxes.json
 
 # rust
 target

@@ -37,6 +37,7 @@ Uso
 
 Se a cena tiver ground_truth.json, é impresso o erro de cada câmara.
 """
+
 import argparse
 import copy
 import json
@@ -52,33 +53,35 @@ reg = o3d.pipelines.registration
 # ---------------------------------------------------------------------------
 # Parâmetros
 # ---------------------------------------------------------------------------
-SCENE_PATH = Path(r"C:\Users\marco\Desktop\UC\SAVI\SAVI_Trabalho_1\Trabalho1-prof"
-                  r"\simulator\scenes\Rel_3UC")
+SCENE_PATH = Path(
+    r"C:\Users\marco\Desktop\UC\SAVI\SAVI_Trabalho_1\Trabalho1-prof"
+    r"\simulator\scenes\Rel_3UC"
+)
 
 MERGE_VOXEL = 0.005  # 0.5 cm: nuvem final
-FINE_VOXEL = 0.01    # 1 cm: ICP
+FINE_VOXEL = 0.01  # 1 cm: ICP
 COARSE_VOXEL = 0.03  # 3 cm: FPFH e RANSAC
 OUTLIER_NB = 20
 OUTLIER_STD = 2.0
 
-FLOOR_DIST = 0.02    # distância ao plano do chão para um ponto contar como chão
-ABOVE_FLOOR = 0.03   # pontos usados no registo: mais de 3 cm acima do chão
-MAX_RANGE = 3.0      # ICP fino só com pontos a menos de 3 m da câmara (os mais longe têm mais ruído)
+FLOOR_DIST = 0.02  # distância ao plano do chão para um ponto contar como chão
+ABOVE_FLOOR = 0.03  # pontos usados no registo: mais de 3 cm acima do chão
+MAX_RANGE = 3.0  # ICP fino só com pontos a menos de 3 m da câmara (os mais longe têm mais ruído)
 
 FPFH_NORMAL_RADIUS = COARSE_VOXEL * 2.5
 FPFH_RADIUS = COARSE_VOXEL * 6
 
 RANSAC_ITERS = 20000
-RANSAC_DIST = 0.05   # distância de inlier no RANSAC
-N_HYPOTHESES = 5     # hipóteses do RANSAC refinadas com ICP
+RANSAC_DIST = 0.05  # distância de inlier no RANSAC
+N_HYPOTHESES = 5  # hipóteses do RANSAC refinadas com ICP
 
 ICP_SCALES = (0.04, 0.02, 0.01, 0.0075)  # distâncias máximas do ICP fino multi-escala
-SELECT_SCALES = (0.06, 0.04)         # GICP rápido para escolher a hipótese (nuvens grosseiras)
-FITNESS_DIST = 0.015                 # distância usada para medir o fitness final
-MIN_FITNESS = 0.28                # abaixo disto, o par é descartado (certos: > 0.32, errados: < 0.26)
+SELECT_SCALES = (0.06, 0.04)  # GICP rápido para escolher a hipótese (nuvens grosseiras)
+FITNESS_DIST = 0.015  # distância usada para medir o fitness final
+MIN_FITNESS = 0.28  # abaixo disto, o par é descartado (certos: > 0.32, errados: < 0.26)
 
 USE_SKIP_PAIRS = False  # True = também regista (i, i+2); nestas cenas (45° entre câmaras) esses pares
-                       # têm pouca sobreposição e são sempre descartados, só gastam tempo
+# têm pouca sobreposição e são sempre descartados, só gastam tempo
 
 # Extração da mesa e das caixas (versão 3)
 PLANE_DIST = 0.02
@@ -99,7 +102,9 @@ def load_cloud(path, voxel):
     if pc.is_empty():
         raise ValueError(f"Nuvem vazia ou ficheiro inválido: {path}")
     pc = pc.voxel_down_sample(voxel)
-    pc, _ = pc.remove_statistical_outlier(nb_neighbors=OUTLIER_NB, std_ratio=OUTLIER_STD)
+    pc, _ = pc.remove_statistical_outlier(
+        nb_neighbors=OUTLIER_NB, std_ratio=OUTLIER_STD
+    )
     return pc
 
 
@@ -147,18 +152,24 @@ def prepare(path):
 
     z = np.asarray(pc.points)[:, 2]
     obj = pc.select_by_index(np.flatnonzero(z > ABOVE_FLOOR))
-    obj.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=FINE_VOXEL * 3, max_nn=30))
+    obj.estimate_normals(
+        o3d.geometry.KDTreeSearchParamHybrid(radius=FINE_VOXEL * 3, max_nn=30)
+    )
     obj.orient_normals_towards_camera_location(cam)
     dist = np.linalg.norm(np.asarray(obj.points) - cam, axis=1)
     near = obj.select_by_index(np.flatnonzero(dist < MAX_RANGE))
 
     coarse = obj.voxel_down_sample(COARSE_VOXEL)
-    coarse.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(
-        radius=FPFH_NORMAL_RADIUS, max_nn=30))
+    coarse.estimate_normals(
+        o3d.geometry.KDTreeSearchParamHybrid(radius=FPFH_NORMAL_RADIUS, max_nn=30)
+    )
     coarse.orient_normals_towards_camera_location(cam)
-    fpfh = reg.compute_fpfh_feature(coarse, o3d.geometry.KDTreeSearchParamHybrid(
-        radius=FPFH_RADIUS, max_nn=150))
-    return dict(T_g_c=T_g_c, obj=obj, near=near, coarse=coarse, fpfh=np.asarray(fpfh.data).T)
+    fpfh = reg.compute_fpfh_feature(
+        coarse, o3d.geometry.KDTreeSearchParamHybrid(radius=FPFH_RADIUS, max_nn=150)
+    )
+    return dict(
+        T_g_c=T_g_c, obj=obj, near=near, coarse=coarse, fpfh=np.asarray(fpfh.data).T
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +206,11 @@ def ransac_4dof(P, Q, rng):
     lp = np.linalg.norm(vp, axis=1)
     lq = np.linalg.norm(vq, axis=1)
     # O par tem de preservar distâncias horizontais e a diferença de alturas
-    ok = ((lp > 0.1) & (np.abs(lp - lq) < RANSAC_DIST)
-          & (np.abs((P[b, 2] - P[a, 2]) - (Q[b, 2] - Q[a, 2])) < RANSAC_DIST))
+    ok = (
+        (lp > 0.1)
+        & (np.abs(lp - lq) < RANSAC_DIST)
+        & (np.abs((P[b, 2] - P[a, 2]) - (Q[b, 2] - Q[a, 2])) < RANSAC_DIST)
+    )
     a, vp, vq = a[ok], vp[ok], vq[ok]
     if len(a) == 0:
         return []
@@ -204,13 +218,18 @@ def ransac_4dof(P, Q, rng):
     theta = np.arctan2(vq[:, 1], vq[:, 0]) - np.arctan2(vp[:, 1], vp[:, 0])
     c, s = np.cos(theta), np.sin(theta)
     pa, qa = P[a], Q[a]
-    t = np.stack([qa[:, 0] - (c * pa[:, 0] - s * pa[:, 1]),
-                  qa[:, 1] - (s * pa[:, 0] + c * pa[:, 1]),
-                  qa[:, 2] - pa[:, 2]], axis=1)
+    t = np.stack(
+        [
+            qa[:, 0] - (c * pa[:, 0] - s * pa[:, 1]),
+            qa[:, 1] - (s * pa[:, 0] + c * pa[:, 1]),
+            qa[:, 2] - pa[:, 2],
+        ],
+        axis=1,
+    )
 
     # Inliers de cada hipótese (em blocos, para não gastar memória)
     count = np.zeros(len(a), int)
-    th2 = RANSAC_DIST ** 2
+    th2 = RANSAC_DIST**2
     for k in range(0, len(a), 1000):
         sl = slice(k, k + 1000)
         dx = c[sl, None] * P[:, 0] - s[sl, None] * P[:, 1] + t[sl, 0, None] - Q[:, 0]
@@ -221,8 +240,11 @@ def ransac_4dof(P, Q, rng):
     # Melhores hipóteses distintas (> 10° ou > 20 cm entre si)
     hyps = []
     for o in np.argsort(-count):
-        distinct = all(abs(np.angle(np.exp(1j * (theta[o] - h_th)))) > np.radians(10)
-                       or np.linalg.norm(t[o] - h_t) > 0.2 for h_th, h_t, _ in hyps)
+        distinct = all(
+            abs(np.angle(np.exp(1j * (theta[o] - h_th)))) > np.radians(10)
+            or np.linalg.norm(t[o] - h_t) > 0.2
+            for h_th, h_t, _ in hyps
+        )
         if distinct:
             hyps.append((theta[o], t[o], count[o]))
         if len(hyps) >= N_HYPOTHESES:
@@ -235,8 +257,13 @@ def ransac_4dof(P, Q, rng):
 def gicp(src, tgt, T, scales=SELECT_SCALES, iters=30):
     for dist in scales:
         T = reg.registration_generalized_icp(
-            src, tgt, dist, T, reg.TransformationEstimationForGeneralizedICP(),
-            reg.ICPConvergenceCriteria(max_iteration=iters)).transformation
+            src,
+            tgt,
+            dist,
+            T,
+            reg.TransformationEstimationForGeneralizedICP(),
+            reg.ICPConvergenceCriteria(max_iteration=iters),
+        ).transformation
     return T
 
 
@@ -246,9 +273,13 @@ def gicp(src, tgt, T, scales=SELECT_SCALES, iters=30):
 def icp(src, tgt, T, scales=ICP_SCALES, iters=100):
     for dist in scales:
         T = reg.registration_icp(
-            src, tgt, dist, T,
+            src,
+            tgt,
+            dist,
+            T,
             reg.TransformationEstimationPointToPlane(reg.TukeyLoss(k=dist)),
-            reg.ICPConvergenceCriteria(max_iteration=iters)).transformation
+            reg.ICPConvergenceCriteria(max_iteration=iters),
+        ).transformation
     return T
 
 
@@ -267,8 +298,11 @@ def register_pair(S, D, rng):
     for T0, _ in hyps:
         T = gicp(S["coarse"], D["coarse"], T0)
         fit = reg.evaluate_registration(S["coarse"], D["coarse"], 0.03, T).fitness
-        same = [k for k, (Tc, _) in enumerate(candidates)
-                if pose_error(T, Tc)[0] < 2.0 and pose_error(T, Tc)[1] < 5.0]
+        same = [
+            k
+            for k, (Tc, _) in enumerate(candidates)
+            if pose_error(T, Tc)[0] < 2.0 and pose_error(T, Tc)[1] < 5.0
+        ]
         if not same:
             candidates.append((T, fit))
         elif fit > candidates[same[0]][1]:
@@ -309,7 +343,9 @@ def initial_poses(n, edges):
             if (i in poses) != (j in poses) and (best is None or fit > best[0]):
                 best = (fit, i, j, T)
         if best is None:
-            raise RuntimeError("O grafo não está ligado: há nuvens sem nenhum par válido")
+            raise RuntimeError(
+                "O grafo não está ligado: há nuvens sem nenhum par válido"
+            )
         _, i, j, T = best
         if i in poses:
             poses[j] = poses[i] @ T
@@ -328,16 +364,26 @@ def optimize_poses(Ds, edges):
     # Nuvens no referencial da câmara, para as matrizes de informação
     cams = [copy.deepcopy(D["near"]).transform(np.linalg.inv(D["T_g_c"])) for D in Ds]
     for (i, j), (T, fit) in edges.items():
-        info = reg.get_information_matrix_from_point_clouds(cams[j], cams[i], FITNESS_DIST, T)
-        uncertain = not (j == i + 1)  # pares vizinhos = odometria; resto = fecho de ciclo
+        info = reg.get_information_matrix_from_point_clouds(
+            cams[j], cams[i], FITNESS_DIST, T
+        )
+        uncertain = not (
+            j == i + 1
+        )  # pares vizinhos = odometria; resto = fecho de ciclo
         graph.edges.append(reg.PoseGraphEdge(j, i, T, info, uncertain=uncertain))
 
-    option = reg.GlobalOptimizationOption(max_correspondence_distance=FITNESS_DIST,
-                                          edge_prune_threshold=0.25,
-                                          reference_node=0)
+    option = reg.GlobalOptimizationOption(
+        max_correspondence_distance=FITNESS_DIST,
+        edge_prune_threshold=0.25,
+        reference_node=0,
+    )
     o3d.utility.set_verbosity_level(o3d.utility.VerbosityLevel.Error)
-    reg.global_optimization(graph, reg.GlobalOptimizationLevenbergMarquardt(),
-                            reg.GlobalOptimizationConvergenceCriteria(), option)
+    reg.global_optimization(
+        graph,
+        reg.GlobalOptimizationLevenbergMarquardt(),
+        reg.GlobalOptimizationConvergenceCriteria(),
+        option,
+    )
     return [np.asarray(node.pose) for node in graph.nodes]
 
 
@@ -345,15 +391,17 @@ def optimize_poses(Ds, edges):
 # Extração da mesa e das caixas (versão 3)
 # ---------------------------------------------------------------------------
 def extract_plane(cloud, distance_threshold=PLANE_DIST, num_iterations=1000):
-    plane, idx = cloud.segment_plane(distance_threshold=distance_threshold,
-                                     ransac_n=3, num_iterations=num_iterations)
+    plane, idx = cloud.segment_plane(
+        distance_threshold=distance_threshold, ransac_n=3, num_iterations=num_iterations
+    )
     plane = np.asarray(plane) / np.linalg.norm(plane[:3])
     return np.asarray(idx), plane
 
 
 def get_aligned_with_direction(cloud, direction, tol_radians=VERTICAL_TOL):
-    cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(
-        radius=VERTICAL_NORMAL_RADIUS, max_nn=30))
+    cloud.estimate_normals(
+        o3d.geometry.KDTreeSearchParamHybrid(radius=VERTICAL_NORMAL_RADIUS, max_nn=30)
+    )
     normals = np.asarray(cloud.normals)
     cos = np.abs(normals @ direction) / np.linalg.norm(normals, axis=1)
     theta = np.arccos(np.clip(cos, -1.0, 1.0))
@@ -394,7 +442,9 @@ def extract_table_and_boxes(pc):
     table = no_floor.select_by_index(table_idx)
     remaining = no_floor.select_by_index(table_idx, invert=True)
 
-    above_idx = points_above_table(np.asarray(remaining.points), table_plane, floor_plane)
+    above_idx = points_above_table(
+        np.asarray(remaining.points), table_plane, floor_plane
+    )
     above = remaining.select_by_index(above_idx)
     return seeded_cluster(table, above)
 
@@ -412,7 +462,9 @@ def load_ground_truth(scene):
     gt_path = scene / "ground_truth.json"
     if not gt_path.exists():
         return None
-    return [np.array(c["T_camera0_camera"]) for c in json.load(open(gt_path))["cameras"]]
+    return [
+        np.array(c["T_camera0_camera"]) for c in json.load(open(gt_path))["cameras"]
+    ]
 
 
 def evaluate(scene, poses):
@@ -464,7 +516,9 @@ def process_scene(scene, show=True):
         ok = T_g is not None and fit >= MIN_FITNESS
         msg = f"   par {j} -> {i}: fitness {fit:.2f}"
         if T_g is not None and gt is not None:
-            a, t = pose_error(camera_transform(Ds, i, j, T_g), np.linalg.inv(gt[i]) @ gt[j])
+            a, t = pose_error(
+                camera_transform(Ds, i, j, T_g), np.linalg.inv(gt[i]) @ gt[j]
+            )
             msg += f" | erro real {a:.2f}° {t:.1f} cm"
         print(msg + ("" if ok else "  (descartado)"))
         if ok:
@@ -493,7 +547,9 @@ def process_scene(scene, show=True):
     print(f"   tempo: {time.perf_counter() - t_start:.0f} s")
 
     if show:
-        o3d.visualization.draw_geometries([merged], window_name=f"{scene.name} - mesa e caixas")
+        o3d.visualization.draw_geometries(
+            [merged], window_name=f"{scene.name} - mesa e caixas"
+        )
     return result
 
 
@@ -501,17 +557,26 @@ def main():
     o3d.utility.set_verbosity_level(o3d.utility.VerbosityLevel.Error)
 
     parser = argparse.ArgumentParser(description="União de nuvens de pontos")
-    parser.add_argument("path", nargs="?", default=str(SCENE_PATH),
-                        help="pasta de uma cena (ou pasta com cenas, com --all)")
-    parser.add_argument("--all", action="store_true", help="processar todas as cenas da pasta")
+    parser.add_argument(
+        "path",
+        nargs="?",
+        default=str(SCENE_PATH),
+        help="pasta de uma cena (ou pasta com cenas, com --all)",
+    )
+    parser.add_argument(
+        "--all", action="store_true", help="processar todas as cenas da pasta"
+    )
     parser.add_argument("--no-show", action="store_true", help="não abrir janelas")
     parser.add_argument("--seed", type=int, default=SEED, help="semente do RANSAC")
     args = parser.parse_args()
     set_seed(args.seed)
 
     path = Path(args.path)
-    scenes = sorted(p for p in path.iterdir() if (p / "point_clouds").is_dir()) \
-        if args.all else [path]
+    scenes = (
+        sorted(p for p in path.iterdir() if (p / "point_clouds").is_dir())
+        if args.all
+        else [path]
+    )
 
     summary = {}
     for scene in scenes:
@@ -524,7 +589,10 @@ def main():
     if len(scenes) > 1:
         print("\nResumo (erro máximo por cena):")
         for name, r in summary.items():
-            print(f"   {name}: " + (f"{r[0]:.2f}° {r[1]:.2f} cm" if isinstance(r, tuple) else str(r)))
+            print(
+                f"   {name}: "
+                + (f"{r[0]:.2f}° {r[1]:.2f} cm" if isinstance(r, tuple) else str(r))
+            )
 
 
 if __name__ == "__main__":

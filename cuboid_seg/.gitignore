@@ -1,0 +1,11 @@
+target/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.so
+*.pyd
+report/
+*.png
+!docs/img/*.png
+experiments.json

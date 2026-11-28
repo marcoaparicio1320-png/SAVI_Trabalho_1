@@ -1,3 +1,7 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
 [project]
 name = "savi-trabalho-1"
 version = "0.1.0"
@@ -5,6 +9,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "hdbscan>=0.8.44",
     "matplotlib>=3.11.2",
     "numpy>=2.5.3",
     "open3d>=0.19.0",
@@ -16,4 +21,25 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = []
+dev = [
+    "maturin>=1.9,<2",
+    "pytest>=7",
+]
+
+[tool.maturin]
+manifest-path = "cuboid_seg/Cargo.toml"
+python-source = "cuboid_seg/python"
+module-name = "cuboid_seg._core"
+bindings = "pyo3"
+features = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["cuboid_seg/tests"]
+markers = ["rust: needs the compiled Rust extension"]
+
+[tool.uv]
+cache-keys = [
+    { file = "cuboid_seg/Cargo.toml" },
+    { file = "cuboid_seg/Cargo.lock" },
+    { file = "cuboid_seg/src/**/*.rs" },
+]

@@ -1,0 +1,38 @@
+[package]
+name = "cuboid_seg"
+version = "0.2.0"
+description = "Segmentation of point clouds of touching boxes into cuboids (generalised Lloyd)"
+license = "MIT"
+readme = "README.md"
+edition = "2024"
+
+[lib]
+name = "cuboid_seg"
+path = "src/lib.rs"
+# rlib: the Rust library (and the CLI); cdylib: the Python extension built by maturin
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cuboid_seg"
+path = "src/main.rs"
+
+[features]
+default = []
+# Python bindings (cuboid_seg._core). Enabled by maturin (see pyproject.toml).
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+kiddo = "6.3.2"
+nalgebra = "0.35.0"
+rand = "0.10.4"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pyo3 = { version = "0.30", optional = true, features = ["abi3-py39"] }
+numpy = { version = "0.30", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
