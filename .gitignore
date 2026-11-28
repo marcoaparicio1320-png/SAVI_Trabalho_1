@@ -1,6 +1,6 @@
 Trabalho1-prof
 *.ply
-.idea
+.idea/
 *.zip
 detected_boxes.json
 
