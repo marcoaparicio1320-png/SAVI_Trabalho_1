@@ -25,9 +25,9 @@ const CHUNK: usize = 2048;
 
 #[derive(Debug, Clone)]
 pub struct Assignment {
-    pub labels: Vec<Option<usize>>, // (N,) cuboid index, None = outlier
-    pub faces: Vec<Option<usize>>,  // (N,) face index 0..5, None = outlier
-    pub costs: Vec<f64>,            // (N,) cost actually paid (<= c_out)
+    pub labels: Vec<Option<usize>>,    // (N,) cuboid index, None = outlier
+    pub faces: Vec<Option<usize>>,     // (N,) face index 0..5, None = outlier
+    pub costs: Vec<f64>,               // (N,) cost actually paid (<= c_out)
     pub face_support: Vec<[usize; 6]>, // (K,6) number of points on each face
 }
 
@@ -108,22 +108,28 @@ pub fn point_costs(
     let inv_sigma2 = 1.0 / (sigma * sigma);
     let use_normals = normals.filter(|_| normal_weight > 0.0);
     let mut out = vec![0.0; points.len()];
-    out.par_chunks_mut(CHUNK).enumerate().for_each(|(c, chunk)| {
-        let start = c * CHUNK;
-        for (o, value) in chunk.iter_mut().enumerate() {
-            let i = start + o;
-            let q = cuboid.point_to_local(&points[i]);
-            let e = local_face_costs(
-                cuboid,
-                &face_normals,
-                &q,
-                use_normals.map(|n| &n[i]),
-                inv_sigma2,
-                normal_weight,
-            );
-            *value = e.iter().copied().fold(f64::INFINITY, f64::min).min(outlier_cost);
-        }
-    });
+    out.par_chunks_mut(CHUNK)
+        .enumerate()
+        .for_each(|(c, chunk)| {
+            let start = c * CHUNK;
+            for (o, value) in chunk.iter_mut().enumerate() {
+                let i = start + o;
+                let q = cuboid.point_to_local(&points[i]);
+                let e = local_face_costs(
+                    cuboid,
+                    &face_normals,
+                    &q,
+                    use_normals.map(|n| &n[i]),
+                    inv_sigma2,
+                    normal_weight,
+                );
+                *value = e
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min)
+                    .min(outlier_cost);
+            }
+        });
     out
 }
 

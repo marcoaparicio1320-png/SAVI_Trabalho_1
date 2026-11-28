@@ -175,7 +175,11 @@ impl LocalGeometry {
 
                 // Eigenvector corresponding to smallest eigenvalue.
                 let normal = eigen.eigenvectors.column(min_idx).into_owned();
-                (normal, lambda_min / lambda_sum.max(1e-300), lambda_min.sqrt())
+                (
+                    normal,
+                    lambda_min / lambda_sum.max(1e-300),
+                    lambda_min.sqrt(),
+                )
             })
             .collect();
 

@@ -202,7 +202,10 @@ impl SegmentationParams {
             }
         }
         if !(0.0..50.0).contains(&self.extent_percentile) {
-            return Err(format!("extent_percentile must be in [0, 50), got {}", self.extent_percentile));
+            return Err(format!(
+                "extent_percentile must be in [0, 50), got {}",
+                self.extent_percentile
+            ));
         }
         Ok(())
     }
@@ -225,19 +228,19 @@ impl SegmentationParams {
 }
 
 pub struct SegmentationResult {
-    pub cuboids: Vec<Cuboid>,             // fitted Cuboid objects (cuboid.label = its index)
-    pub labels: Vec<Option<usize>>,       // (N,) box index of each point, None = outlier
-    pub faces: Vec<Option<usize>>,        // (N,) face index 0..5 of each point, None = outlier
-    pub objective: f64,                   // final J
-    pub sigma: f64,                       // noise scale used
-    pub spacing: f64,                     // point spacing used
-    pub normals: Vec<Vector3<f64>>,       // (N,3) PCA normals (arbitrary sign)
-    pub patches: Vec<Patch>,              // planar patches of the initialisation
+    pub cuboids: Vec<Cuboid>, // fitted Cuboid objects (cuboid.label = its index)
+    pub labels: Vec<Option<usize>>, // (N,) box index of each point, None = outlier
+    pub faces: Vec<Option<usize>>, // (N,) face index 0..5 of each point, None = outlier
+    pub objective: f64,       // final J
+    pub sigma: f64,           // noise scale used
+    pub spacing: f64,         // point spacing used
+    pub normals: Vec<Vector3<f64>>, // (N,3) PCA normals (arbitrary sign)
+    pub patches: Vec<Patch>,  // planar patches of the initialisation
     pub patch_labels: Vec<Option<usize>>, // (N,) patch index of each point, None = none
-    pub initial_cuboids: Vec<Cuboid>,     // boxes chosen by the initialisation (before Lloyd)
-    pub history: Vec<Snapshot>,           // Lloyd snapshots of all rounds, in order
-    pub log: Vec<String>,                 // the steps, in words
-    pub timings: Vec<(String, f64)>,      // wall-clock seconds of each stage
+    pub initial_cuboids: Vec<Cuboid>, // boxes chosen by the initialisation (before Lloyd)
+    pub history: Vec<Snapshot>, // Lloyd snapshots of all rounds, in order
+    pub log: Vec<String>,     // the steps, in words
+    pub timings: Vec<(String, f64)>, // wall-clock seconds of each stage
 }
 
 impl SegmentationResult {
@@ -263,7 +266,14 @@ impl SegmentationResult {
 /// The 24 signed permutation matrices with det +1: a box (R, h) is the same
 /// box as (R @ P, |P|^T h) for each of them.
 fn box_symmetries() -> Vec<Matrix3<f64>> {
-    let perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
     let mut mats = Vec::with_capacity(24);
     for perm in perms {
         for bits in 0..8 {
@@ -383,7 +393,12 @@ impl Context<'_> {
 
     /// Look for planar structure among the unexplained points and try the best
     /// new box built from it. Returns the improved result, or None.
-    fn try_add(&self, best: &LloydResult, round: usize, log: &mut Vec<String>) -> Option<LloydResult> {
+    fn try_add(
+        &self,
+        best: &LloydResult,
+        round: usize,
+        log: &mut Vec<String>,
+    ) -> Option<LloydResult> {
         let p = self.params;
         let out: Vec<bool> = best.assignment.labels.iter().map(|l| l.is_none()).collect();
         let n_out = out.iter().filter(|&&o| o).count();
@@ -463,7 +478,12 @@ impl Context<'_> {
     /// Replace two parallel, nearby boxes by the box enclosing both, if that box
     /// overlaps no other box, contains no surface points and lowers J.
     /// Returns the improved result, or None.
-    fn try_merge(&self, best: &LloydResult, round: usize, log: &mut Vec<String>) -> Option<LloydResult> {
+    fn try_merge(
+        &self,
+        best: &LloydResult,
+        round: usize,
+        log: &mut Vec<String>,
+    ) -> Option<LloydResult> {
         let p = self.params;
         let depth = 3.0 * self.sigma + 2.0 * self.spacing;
         let boxes = &best.cuboids;
@@ -493,7 +513,9 @@ impl Context<'_> {
                     .count();
                 if count_inside(&merged, self.evidence, depth) as f64
                     > p.max_violation_fraction * n_explained as f64
-                    || rest.iter().any(|c| volume_overlap(&merged, c, depth) > p.max_overlap)
+                    || rest
+                        .iter()
+                        .any(|c| volume_overlap(&merged, c, depth) > p.max_overlap)
                 {
                     continue;
                 }
@@ -516,7 +538,12 @@ impl Context<'_> {
     }
 
     /// Remove the box whose removal lowers J the most (if any does).
-    fn try_prune(&self, best: &LloydResult, round: usize, log: &mut Vec<String>) -> Option<LloydResult> {
+    fn try_prune(
+        &self,
+        best: &LloydResult,
+        round: usize,
+        log: &mut Vec<String>,
+    ) -> Option<LloydResult> {
         if best.cuboids.len() < 2 {
             return None;
         }
@@ -594,7 +621,10 @@ impl Context<'_> {
 ///Returns a SegmentationResult: result.cuboids (centre, rotation, half-extents
 ///of each box) and result.labels (box of each point, None = outlier).
 ///The steps are in result.log; result.history has the Lloyd snapshots.
-pub fn segment_cuboids(points: &[Point3<f64>], parameter: &SegmentationParams) -> SegmentationResult {
+pub fn segment_cuboids(
+    points: &[Point3<f64>],
+    parameter: &SegmentationParams,
+) -> SegmentationResult {
     segment_cuboids_with(points, parameter, true)
 }
 
@@ -621,10 +651,11 @@ pub fn segment_cuboids_with(
         parameter.spacing,
     );
     let spacing = preprocessed_cloud.spacing;
-    let sigma = parameter
-        .sigma
-        .filter(|s| *s > 0.0)
-        .unwrap_or_else(|| preprocessed_cloud.sigma.max(p.sigma_floor_spacing * spacing));
+    let sigma = parameter.sigma.filter(|s| *s > 0.0).unwrap_or_else(|| {
+        preprocessed_cloud
+            .sigma
+            .max(p.sigma_floor_spacing * spacing)
+    });
     let geometry = &preprocessed_cloud.local_geometry;
     let normals: &[Vector3<f64>] = &geometry.normals;
     // dense surface points, for "inside" tests
@@ -641,8 +672,7 @@ pub fn segment_cuboids_with(
     ));
     lap("preprocessing", &mut timings);
 
-    let (patches, patch_labels) =
-        extract_planar_patches(points, geometry, sigma, spacing, p, None);
+    let (patches, patch_labels) = extract_planar_patches(points, geometry, sigma, spacing, p, None);
     lap("patches", &mut timings);
     let initial = initialize_cuboids(
         points,

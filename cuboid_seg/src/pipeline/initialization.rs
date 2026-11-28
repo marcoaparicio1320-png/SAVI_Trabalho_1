@@ -71,11 +71,19 @@ pub enum ExtentMode {
 fn orient_pair(points: &[Point3<f64>], pa: &Patch, pb: &Patch) -> (Vector3<f64>, Vector3<f64>) {
     let mut na = pa.normal;
     let mut nb = pb.normal;
-    let mut da: Vec<f64> = pb.indices.iter().map(|&i| (points[i] - pa.centroid).dot(&na)).collect();
+    let mut da: Vec<f64> = pb
+        .indices
+        .iter()
+        .map(|&i| (points[i] - pa.centroid).dot(&na))
+        .collect();
     if median(&mut da) > 0.0 {
         na = -na;
     }
-    let mut db: Vec<f64> = pa.indices.iter().map(|&i| (points[i] - pb.centroid).dot(&nb)).collect();
+    let mut db: Vec<f64> = pa
+        .indices
+        .iter()
+        .map(|&i| (points[i] - pb.centroid).dot(&nb))
+        .collect();
     if median(&mut db) > 0.0 {
         nb = -nb;
     }
@@ -236,8 +244,11 @@ pub fn generate_candidates(
         .par_iter()
         .map(|&(a, b)| orient_pair(points, &patches[a], &patches[b]))
         .collect();
-    let pair_normals: HashMap<(usize, usize), (Vector3<f64>, Vector3<f64>)> =
-        pair_list.iter().copied().zip(oriented.iter().copied()).collect();
+    let pair_normals: HashMap<(usize, usize), (Vector3<f64>, Vector3<f64>)> = pair_list
+        .iter()
+        .copied()
+        .zip(oriented.iter().copied())
+        .collect();
 
     let wanted = |ids: &[usize]| require_new.is_none_or(|set| ids.iter().any(|i| set.contains(i)));
 
@@ -323,14 +334,16 @@ fn convex_hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     };
     let mut lower: Vec<[f64; 2]> = Vec::new();
     for p in &pts {
-        while lower.len() >= 2 && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0.0 {
+        while lower.len() >= 2 && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0.0
+        {
             lower.pop();
         }
         lower.push(*p);
     }
     let mut upper: Vec<[f64; 2]> = Vec::new();
     for p in pts.iter().rev() {
-        while upper.len() >= 2 && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0.0 {
+        while upper.len() >= 2 && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0.0
+        {
             upper.pop();
         }
         upper.push(*p);
@@ -624,7 +637,16 @@ pub fn select_candidates(
     let n_candidates = candidates.len();
     let costs: Vec<Vec<f64>> = candidates
         .par_iter()
-        .map(|c| point_costs(&c.cuboid, points, normals, sigma, p.normal_weight, p.outlier_cost()))
+        .map(|c| {
+            point_costs(
+                &c.cuboid,
+                points,
+                normals,
+                sigma,
+                p.normal_weight,
+                p.outlier_cost(),
+            )
+        })
         .collect();
     let depth = 3.0 * sigma + 2.0 * spacing;
     let ev = evidence.unwrap_or(points);
@@ -768,6 +790,9 @@ mod tests {
             }
         }
         let ang = min_area_rectangle_angle(&pts);
-        assert!((ang - 0.3).abs() < 1e-9 || (ang - 0.3 - FRAC_PI_2).abs() < 1e-9, "{ang}");
+        assert!(
+            (ang - 0.3).abs() < 1e-9 || (ang - 0.3 - FRAC_PI_2).abs() < 1e-9,
+            "{ang}"
+        );
     }
 }

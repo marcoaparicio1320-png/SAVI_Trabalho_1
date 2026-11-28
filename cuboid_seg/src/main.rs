@@ -55,7 +55,9 @@ fn parse_args() -> Result<Args, String> {
                 args.threads = Some(n.parse().map_err(|_| format!("bad thread count {n:?}"))?);
             }
             "-h" | "--help" => return Err(USAGE.into()),
-            other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option {other}\n{USAGE}"));
+            }
             other => input = Some(PathBuf::from(other)),
         }
     }
@@ -75,10 +77,16 @@ fn run() -> Result<(), String> {
         Some(p) => read_params(p)?,
         None => SegmentationParams::default(),
     };
-    params.validate().map_err(|e| format!("invalid parameters: {e}"))?;
+    params
+        .validate()
+        .map_err(|e| format!("invalid parameters: {e}"))?;
     let points = read_points(&args.input)?;
     if points.len() < params.knn_k.max(3) {
-        return Err(format!("need at least {} points, got {}", params.knn_k.max(3), points.len()));
+        return Err(format!(
+            "need at least {} points, got {}",
+            params.knn_k.max(3),
+            points.len()
+        ));
     }
 
     let start = Instant::now();
@@ -92,10 +100,20 @@ fn run() -> Result<(), String> {
         for (k, c) in result.cuboids.iter().enumerate() {
             eprintln!("box {k}: {c}, {} points", result.points_of(k).len());
         }
-        eprintln!("time: {total:.3} s on {} threads", rayon::current_num_threads());
+        eprintln!(
+            "time: {total:.3} s on {} threads",
+            rayon::current_num_threads()
+        );
     }
     if let Some(out) = &args.out {
-        let value = result_to_json(&result, &params, args.history, args.normals, points.len(), total);
+        let value = result_to_json(
+            &result,
+            &params,
+            args.history,
+            args.normals,
+            points.len(),
+            total,
+        );
         let text = serde_json::to_string(&value).map_err(|e| e.to_string())?;
         std::fs::write(out, text).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     }

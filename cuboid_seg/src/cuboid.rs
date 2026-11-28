@@ -64,9 +64,18 @@ pub const FACES: [FaceInfo; 6] = [
 
 /// The 12 edges as pairs of corner indices (corner order: see Cuboid::corners).
 pub const EDGES: [[usize; 2]; 12] = [
-    [0, 1], [2, 3], [4, 5], [6, 7], // parallel to local x
-    [0, 2], [1, 3], [4, 6], [5, 7], // parallel to local y
-    [0, 4], [1, 5], [2, 6], [3, 7], // parallel to local z
+    [0, 1],
+    [2, 3],
+    [4, 5],
+    [6, 7], // parallel to local x
+    [0, 2],
+    [1, 3],
+    [4, 6],
+    [5, 7], // parallel to local y
+    [0, 4],
+    [1, 5],
+    [2, 6],
+    [3, 7], // parallel to local z
 ];
 
 /// Face number f of face (axis j, sign s).
@@ -78,7 +87,10 @@ pub fn face_index(axis: usize, sign: f64) -> usize {
 /// Why a (t, R, h) triple is not a valid cuboid.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CuboidError {
-    NotARotation { orthogonality_error: f64, determinant: f64 },
+    NotARotation {
+        orthogonality_error: f64,
+        determinant: f64,
+    },
     NonPositiveExtent(Vector3<f64>),
     NotFinite,
 }
@@ -95,7 +107,11 @@ impl fmt::Display for CuboidError {
                  Use project_to_rotation() explicitly if you want to repair it."
             ),
             CuboidError::NonPositiveExtent(h) => {
-                write!(f, "half_extents must be > 0, got [{}, {}, {}]", h[0], h[1], h[2])
+                write!(
+                    f,
+                    "half_extents must be > 0, got [{}, {}, {}]",
+                    h[0], h[1], h[2]
+                )
             }
             CuboidError::NotFinite => write!(f, "cuboid parameters must be finite"),
         }
@@ -133,7 +149,9 @@ impl Cuboid {
         }
         if !is_rotation(&rotation, 1e-6) {
             return Err(CuboidError::NotARotation {
-                orthogonality_error: (rotation.transpose() * rotation - Matrix3::identity()).abs().max(),
+                orthogonality_error: (rotation.transpose() * rotation - Matrix3::identity())
+                    .abs()
+                    .max(),
                 determinant: rotation.determinant(),
             });
         }
@@ -171,7 +189,8 @@ impl Cuboid {
     /// World point -> local coordinates  q = R^T (p - t).
     #[inline]
     pub fn point_to_local(&self, point: &Point3<f64>) -> Vector3<f64> {
-        self.rotation.inverse_transform_vector(&(point - self.center))
+        self.rotation
+            .inverse_transform_vector(&(point - self.center))
     }
 
     /// Local coordinates -> world point  p = R q + t.
@@ -376,7 +395,13 @@ mod tests {
             (s as f64 / u64::MAX as f64) * 2.0 - 1.0
         };
         (0..n)
-            .map(|_| Point3::new(0.3 + scale * next(), -0.2 + scale * next(), 0.5 + scale * next()))
+            .map(|_| {
+                Point3::new(
+                    0.3 + scale * next(),
+                    -0.2 + scale * next(),
+                    0.5 + scale * next(),
+                )
+            })
             .collect()
     }
 
@@ -385,7 +410,12 @@ mod tests {
         let reflection = Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, -1.0));
         assert!(Cuboid::new(Point3::origin(), reflection, Vector3::new(1.0, 1.0, 1.0)).is_err());
         assert!(
-            Cuboid::new(Point3::origin(), Matrix3::identity(), Vector3::new(1.0, 0.0, 1.0)).is_err()
+            Cuboid::new(
+                Point3::origin(),
+                Matrix3::identity(),
+                Vector3::new(1.0, 0.0, 1.0)
+            )
+            .is_err()
         );
     }
 

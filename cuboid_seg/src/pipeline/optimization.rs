@@ -140,7 +140,11 @@ pub fn optimize_cuboid(
                 normals.map(|nn| sel.iter().map(|&i| nn[i]).collect()),
             )
         } else {
-            (points.to_vec(), faces.to_vec(), normals.map(|nn| nn.to_vec()))
+            (
+                points.to_vec(),
+                faces.to_vec(),
+                normals.map(|nn| nn.to_vec()),
+            )
         };
     let loss = RobustLoss::parse(&p.robust_loss).unwrap_or(RobustLoss::SoftL1);
 

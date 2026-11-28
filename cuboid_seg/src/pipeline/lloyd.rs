@@ -143,9 +143,8 @@ pub fn generalized_lloyd(
         }
         if s_it == sigma {
             if let Some(prev) = &prev_labels {
-                let changed =
-                    prev.iter().zip(&asg.labels).filter(|(a, b)| a != b).count() as f64
-                        / points.len().max(1) as f64;
+                let changed = prev.iter().zip(&asg.labels).filter(|(a, b)| a != b).count() as f64
+                    / points.len().max(1) as f64;
                 if changed < p.label_change_tol && last_change < p.param_change_tol * sigma {
                     converged = true;
                     break;

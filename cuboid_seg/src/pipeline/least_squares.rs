@@ -81,7 +81,10 @@ where
 }
 
 /// Column norms of J, kept non-decreasing across iterations (SciPy's compute_jac_scale).
-fn jac_scale(j: &DMatrix<f64>, scale_inv_old: Option<&DVector<f64>>) -> (DVector<f64>, DVector<f64>) {
+fn jac_scale(
+    j: &DMatrix<f64>,
+    scale_inv_old: Option<&DVector<f64>>,
+) -> (DVector<f64>, DVector<f64>) {
     let mut scale_inv = DVector::from_iterator(j.ncols(), j.column_iter().map(|c| c.norm()));
     match scale_inv_old {
         None => scale_inv.iter_mut().for_each(|v| {
@@ -222,7 +225,11 @@ fn check_termination(
 }
 
 /// Minimise 1/2 ||fun(x)||^2 from x0 (see the module docstring).
-pub fn least_squares_trf<F>(fun: F, x0: DVector<f64>, options: LeastSquaresOptions) -> LeastSquaresResult
+pub fn least_squares_trf<F>(
+    fun: F,
+    x0: DVector<f64>,
+    options: LeastSquaresOptions,
+) -> LeastSquaresResult
 where
     F: Fn(&DVector<f64>) -> DVector<f64> + Sync,
 {
@@ -278,7 +285,11 @@ where
             let qtf = qtf.rows(0, n).into_owned();
             let svd = SVD::new(r, true, true);
             let u_r = svd.u.unwrap();
-            (svd.singular_values, svd.v_t.unwrap().transpose(), u_r.tr_mul(&qtf))
+            (
+                svd.singular_values,
+                svd.v_t.unwrap().transpose(),
+                u_r.tr_mul(&qtf),
+            )
         } else {
             let svd = SVD::new(j_h.clone(), true, true);
             let u = svd.u.unwrap();
@@ -291,8 +302,7 @@ where
         let mut f_new = f.clone();
         let mut cost_new = cost;
         while actual_reduction <= 0.0 && nfev < max_nfev {
-            let (step_h, new_alpha) =
-                solve_lsq_trust_region(n, m, &uf, &s, &v, delta, Some(alpha));
+            let (step_h, new_alpha) = solve_lsq_trust_region(n, m, &uf, &s, &v, delta, Some(alpha));
             alpha = new_alpha;
             let j_step = &j_h * &step_h;
             let predicted_reduction = -(0.5 * j_step.norm_squared() + g_h.dot(&step_h));
@@ -359,7 +369,8 @@ mod tests {
 
     #[test]
     fn rosenbrock() {
-        let fun = |x: &DVector<f64>| DVector::from_vec(vec![10.0 * (x[1] - x[0] * x[0]), 1.0 - x[0]]);
+        let fun =
+            |x: &DVector<f64>| DVector::from_vec(vec![10.0 * (x[1] - x[0] * x[0]), 1.0 - x[0]]);
         let res = least_squares_trf(
             fun,
             DVector::from_vec(vec![-1.2, 1.0]),
@@ -370,6 +381,10 @@ mod tests {
                 gtol: 1e-12,
             },
         );
-        assert!((res.x[0] - 1.0).abs() < 1e-6 && (res.x[1] - 1.0).abs() < 1e-6, "{:?}", res);
+        assert!(
+            (res.x[0] - 1.0).abs() < 1e-6 && (res.x[1] - 1.0).abs() < 1e-6,
+            "{:?}",
+            res
+        );
     }
 }

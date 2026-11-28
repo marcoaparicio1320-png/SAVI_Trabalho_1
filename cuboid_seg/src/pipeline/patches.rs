@@ -131,10 +131,15 @@ pub fn extract_planar_patches(
         return (Vec::new(), vec![None; n]);
     }
     let curvature = &geometry.curvature;
-    let mut active_curvature: Vec<f64> = (0..n).filter(|&i| active[i]).map(|i| curvature[i]).collect();
+    let mut active_curvature: Vec<f64> = (0..n)
+        .filter(|&i| active[i])
+        .map(|i| curvature[i])
+        .collect();
     let seed_threshold = percentile(&mut active_curvature, params.seed_curvature_pct);
     let grow_threshold = percentile(&mut active_curvature, params.grow_curvature_pct);
-    let seed_ok: Vec<bool> = (0..n).map(|i| active[i] && curvature[i] <= seed_threshold).collect();
+    let seed_ok: Vec<bool> = (0..n)
+        .map(|i| active[i] && curvature[i] <= seed_threshold)
+        .collect();
     let grow_ok: Vec<bool> = (0..n).map(|i| curvature[i] <= grow_threshold).collect();
     let cos_threshold = params.patch_angle_deg.to_radians().cos();
     let dist_threshold = (params.patch_dist_sigmas * sigma).max(0.5 * spacing);
@@ -179,7 +184,11 @@ pub fn extract_planar_patches(
             if had_free && members.len() >= next_refit {
                 // refit the region's plane
                 let (n_new, c_new, _) = Patch::fit_plane(members.iter().map(|&m| points[m]));
-                n_ref = if n_new.dot(&n_ref) >= 0.0 { n_new } else { -n_new };
+                n_ref = if n_new.dot(&n_ref) >= 0.0 {
+                    n_new
+                } else {
+                    -n_new
+                };
                 c_ref = c_new;
                 next_refit = (next_refit as f64 * 1.6) as usize + 1;
             }
@@ -214,7 +223,13 @@ pub fn patch_distances(
     let n_patches = patches.len();
     let raw: Vec<Vec<[f64; 3]>> = patches
         .iter()
-        .map(|patch| patch.indices.iter().map(|&i| points[i].coords.into()).collect())
+        .map(|patch| {
+            patch
+                .indices
+                .iter()
+                .map(|&i| points[i].coords.into())
+                .collect()
+        })
         .collect();
     let trees: Vec<ImmutableKdTree<f64, 3>> = raw
         .par_iter()

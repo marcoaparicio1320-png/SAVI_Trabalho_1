@@ -64,7 +64,9 @@ fn read_npy(bytes: &[u8]) -> Result<Vec<Point3<f64>>, String> {
         .next()
         .unwrap_or("");
     if field("fortran_order").is_some_and(|f| f.starts_with("True")) {
-        return Err("Fortran-ordered .npy arrays are not supported (use np.ascontiguousarray)".into());
+        return Err(
+            "Fortran-ordered .npy arrays are not supported (use np.ascontiguousarray)".into(),
+        );
     }
     let shape_text = field("shape").ok_or("no shape in .npy header")?;
     let shape_text = shape_text
@@ -76,7 +78,10 @@ fn read_npy(bytes: &[u8]) -> Result<Vec<Point3<f64>>, String> {
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<usize>().map_err(|_| format!("bad shape {shape_text:?}")))
+        .map(|s| {
+            s.parse::<usize>()
+                .map_err(|_| format!("bad shape {shape_text:?}"))
+        })
         .collect::<Result<_, _>>()?;
     if shape.len() != 2 || shape[1] != 3 {
         return Err(format!("expected an (N, 3) array, got shape {shape:?}"));
@@ -93,7 +98,11 @@ fn read_npy(bytes: &[u8]) -> Result<Vec<Point3<f64>>, String> {
             .take(3 * n)
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64)
             .collect(),
-        other => return Err(format!("unsupported .npy dtype {other:?} (use float64 or float32)")),
+        other => {
+            return Err(format!(
+                "unsupported .npy dtype {other:?} (use float64 or float32)"
+            ));
+        }
     };
     if values.len() != 3 * n {
         return Err("truncated .npy data".into());
@@ -127,8 +136,10 @@ fn read_text(text: &str) -> Result<Vec<Point3<f64>>, String> {
 
 /// Read SegmentationParams from a JSON object (missing fields = defaults).
 pub fn read_params(path: &Path) -> Result<SegmentationParams, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("invalid parameters in {}: {e}", path.display()))
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("invalid parameters in {}: {e}", path.display()))
 }
 
 fn labels_json(labels: &[Option<usize>]) -> Value {

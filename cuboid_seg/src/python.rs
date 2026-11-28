@@ -24,7 +24,9 @@ use crate::pipeline::{
 };
 use nalgebra::{Matrix3, Point3, Vector3};
 use numpy::ndarray::{Array1, Array2};
-use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyArrayLikeDyn};
+use numpy::{
+    AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyArrayLikeDyn,
+};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -63,14 +65,20 @@ fn pool(threads: Option<usize>) -> PyResult<(Arc<ThreadPool>, usize)> {
             .num_threads(n)
             .thread_name(|i| format!("cuboid_seg-{i}"))
             .build()
-            .map_err(|e| PyValueError::new_err(format!("cannot create a pool of {n} threads: {e}")))?,
+            .map_err(|e| {
+                PyValueError::new_err(format!("cannot create a pool of {n} threads: {e}"))
+            })?,
     );
     pools.push((n, p.clone()));
     Ok((p, n))
 }
 
 /// Run `f` on a pool of `threads` threads, without holding the GIL.
-fn run<T: Send>(py: Python<'_>, threads: Option<usize>, f: impl FnOnce() -> T + Send) -> PyResult<(T, usize)> {
+fn run<T: Send>(
+    py: Python<'_>,
+    threads: Option<usize>,
+    f: impl FnOnce() -> T + Send,
+) -> PyResult<(T, usize)> {
     let (p, n) = pool(threads)?;
     Ok((py.detach(|| p.install(f)), n))
 }
@@ -97,7 +105,10 @@ fn max_threads() -> usize {
 // Conversions
 // ----------------------------------------------------------------------------------------
 
-fn points_from(array: &PyArrayLike2<'_, f64, AllowTypeChange>, what: &str) -> PyResult<Vec<Point3<f64>>> {
+fn points_from(
+    array: &PyArrayLike2<'_, f64, AllowTypeChange>,
+    what: &str,
+) -> PyResult<Vec<Point3<f64>>> {
     let a = array.as_array();
     if a.ncols() != 3 {
         return Err(PyValueError::new_err(format!(
@@ -106,7 +117,10 @@ fn points_from(array: &PyArrayLike2<'_, f64, AllowTypeChange>, what: &str) -> Py
             a.ncols()
         )));
     }
-    Ok(a.rows().into_iter().map(|r| Point3::new(r[0], r[1], r[2])).collect())
+    Ok(a.rows()
+        .into_iter()
+        .map(|r| Point3::new(r[0], r[1], r[2]))
+        .collect())
 }
 
 /// (3,) or (N,3) input -> rows (like np.atleast_2d).
@@ -116,15 +130,23 @@ fn rows_from_dyn(array: &PyArrayLikeDyn<'_, f64, AllowTypeChange>) -> PyResult<V
     let flat: Vec<f64> = a.iter().copied().collect();
     match shape.as_slice() {
         [3] => Ok(vec![Vector3::new(flat[0], flat[1], flat[2])]),
-        [_, 3] => Ok(flat.chunks_exact(3).map(|c| Vector3::new(c[0], c[1], c[2])).collect()),
-        _ => Err(PyValueError::new_err(format!("expected a (3,) or (N, 3) array, got shape {shape:?}"))),
+        [_, 3] => Ok(flat
+            .chunks_exact(3)
+            .map(|c| Vector3::new(c[0], c[1], c[2]))
+            .collect()),
+        _ => Err(PyValueError::new_err(format!(
+            "expected a (3,) or (N, 3) array, got shape {shape:?}"
+        ))),
     }
 }
 
 fn vec3_from(array: &PyArrayLike1<'_, f64, AllowTypeChange>, what: &str) -> PyResult<Vector3<f64>> {
     let a = array.as_array();
     if a.len() != 3 {
-        return Err(PyValueError::new_err(format!("{what} must have 3 values, got {}", a.len())));
+        return Err(PyValueError::new_err(format!(
+            "{what} must have 3 values, got {}",
+            a.len()
+        )));
     }
     Ok(Vector3::new(a[0], a[1], a[2]))
 }
@@ -132,15 +154,23 @@ fn vec3_from(array: &PyArrayLike1<'_, f64, AllowTypeChange>, what: &str) -> PyRe
 fn mat3_from(array: &PyArrayLike2<'_, f64, AllowTypeChange>, what: &str) -> PyResult<Matrix3<f64>> {
     let a = array.as_array();
     if a.shape() != [3, 3] {
-        return Err(PyValueError::new_err(format!("{what} must be a (3, 3) matrix, got {:?}", a.shape())));
+        return Err(PyValueError::new_err(format!(
+            "{what} must be a (3, 3) matrix, got {:?}",
+            a.shape()
+        )));
     }
     Ok(Matrix3::from_fn(|i, j| a[[i, j]]))
 }
 
-fn rows_to_py<'py>(py: Python<'py>, rows: impl ExactSizeIterator<Item = [f64; 3]>) -> Bound<'py, PyArray2<f64>> {
+fn rows_to_py<'py>(
+    py: Python<'py>,
+    rows: impl ExactSizeIterator<Item = [f64; 3]>,
+) -> Bound<'py, PyArray2<f64>> {
     let n = rows.len();
     let flat: Vec<f64> = rows.flatten().collect();
-    Array2::from_shape_vec((n, 3), flat).unwrap().into_pyarray(py)
+    Array2::from_shape_vec((n, 3), flat)
+        .unwrap()
+        .into_pyarray(py)
 }
 
 fn vec3_to_py<'py>(py: Python<'py>, v: &Vector3<f64>) -> Bound<'py, PyArray1<f64>> {
@@ -159,9 +189,10 @@ fn params_from(json: Option<&str>) -> PyResult<SegmentationParams> {
     match json {
         None => Ok(SegmentationParams::default()),
         Some(text) => {
-            let p: SegmentationParams =
-                serde_json::from_str(text).map_err(|e| PyValueError::new_err(format!("invalid parameters: {e}")))?;
-            p.validate().map_err(|e| PyValueError::new_err(format!("invalid parameters: {e}")))?;
+            let p: SegmentationParams = serde_json::from_str(text)
+                .map_err(|e| PyValueError::new_err(format!("invalid parameters: {e}")))?;
+            p.validate()
+                .map_err(|e| PyValueError::new_err(format!("invalid parameters: {e}")))?;
             Ok(p)
         }
     }
@@ -255,8 +286,12 @@ impl PyCuboid {
     }
     #[setter]
     fn set_rotation(&mut self, value: PyArrayLike2<'_, f64, AllowTypeChange>) -> PyResult<()> {
-        let c = Cuboid::new(self.inner.center, mat3_from(&value, "rotation")?, self.inner.half_extensions)
-            .map_err(cuboid_error)?;
+        let c = Cuboid::new(
+            self.inner.center,
+            mat3_from(&value, "rotation")?,
+            self.inner.half_extensions,
+        )
+        .map_err(cuboid_error)?;
         self.inner.rotation = c.rotation;
         Ok(())
     }
@@ -322,7 +357,13 @@ impl PyCuboid {
             me.inner.label,
             me.face_support(py),
         );
-        PyTuple::new(py, [slf.get_type().into_any(), args.into_pyobject(py)?.into_any()])
+        PyTuple::new(
+            py,
+            [
+                slf.get_type().into_any(),
+                args.into_pyobject(py)?.into_any(),
+            ],
+        )
     }
     fn volume(&self) -> f64 {
         self.inner.volume()
@@ -332,14 +373,30 @@ impl PyCuboid {
         Array1::from(self.inner.face_areas().to_vec()).into_pyarray(py)
     }
     /// World (N,3) -> local (N,3):  Q = (P - t) @ R.
-    fn to_local<'py>(&self, py: Python<'py>, points: PyArrayLikeDyn<'_, f64, AllowTypeChange>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    fn to_local<'py>(
+        &self,
+        py: Python<'py>,
+        points: PyArrayLikeDyn<'_, f64, AllowTypeChange>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let rows = rows_from_dyn(&points)?;
-        Ok(rows_to_py(py, rows.iter().map(|p| self.inner.point_to_local(&Point3::from(*p)).into())))
+        Ok(rows_to_py(
+            py,
+            rows.iter()
+                .map(|p| self.inner.point_to_local(&Point3::from(*p)).into()),
+        ))
     }
     /// Local (N,3) -> world (N,3):  P = Q @ R^T + t.
-    fn to_world<'py>(&self, py: Python<'py>, local_points: PyArrayLikeDyn<'_, f64, AllowTypeChange>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    fn to_world<'py>(
+        &self,
+        py: Python<'py>,
+        local_points: PyArrayLikeDyn<'_, f64, AllowTypeChange>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let rows = rows_from_dyn(&local_points)?;
-        Ok(rows_to_py(py, rows.iter().map(|q| self.inner.point_to_world(q).coords.into())))
+        Ok(rows_to_py(
+            py,
+            rows.iter()
+                .map(|q| self.inner.point_to_world(q).coords.into()),
+        ))
     }
     /// The 8 corners in world coordinates, (8,3).
     fn corners<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -355,22 +412,42 @@ impl PyCuboid {
     }
     /// Face centres in world coordinates, (6,3).
     fn face_centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        rows_to_py(py, self.inner.face_centers().iter().map(|p| p.coords.into()))
+        rows_to_py(
+            py,
+            self.inner.face_centers().iter().map(|p| p.coords.into()),
+        )
     }
     /// Squared distance from world points (N,3) to each of the 6 FINITE faces, (N,6).
-    fn face_sq_distances<'py>(&self, py: Python<'py>, points: PyArrayLikeDyn<'_, f64, AllowTypeChange>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    fn face_sq_distances<'py>(
+        &self,
+        py: Python<'py>,
+        points: PyArrayLikeDyn<'_, f64, AllowTypeChange>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let rows = rows_from_dyn(&points)?;
         let n = rows.len();
         let flat: Vec<f64> = rows
             .iter()
-            .flat_map(|p| self.inner.local_face_squared_distances(&self.inner.point_to_local(&Point3::from(*p))))
+            .flat_map(|p| {
+                self.inner
+                    .local_face_squared_distances(&self.inner.point_to_local(&Point3::from(*p)))
+            })
             .collect();
-        Ok(Array2::from_shape_vec((n, 6), flat).unwrap().into_pyarray(py))
+        Ok(Array2::from_shape_vec((n, 6), flat)
+            .unwrap()
+            .into_pyarray(py))
     }
     /// Signed distance to the SOLID box (negative inside), (N,).
-    fn signed_distance<'py>(&self, py: Python<'py>, points: PyArrayLikeDyn<'_, f64, AllowTypeChange>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn signed_distance<'py>(
+        &self,
+        py: Python<'py>,
+        points: PyArrayLikeDyn<'_, f64, AllowTypeChange>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let rows = rows_from_dyn(&points)?;
-        Ok(Array1::from_iter(rows.iter().map(|p| self.inner.signed_distance_point(&Point3::from(*p)))).into_pyarray(py))
+        Ok(Array1::from_iter(
+            rows.iter()
+                .map(|p| self.inner.signed_distance_point(&Point3::from(*p))),
+        )
+        .into_pyarray(py))
     }
     fn __repr__(&self) -> String {
         format!("{}", self.inner)
@@ -385,16 +462,22 @@ fn cuboids_from(list: &Bound<'_, PyAny>) -> PyResult<Vec<Cuboid>> {
             Ok(c) => out.push(c.borrow().inner.clone()),
             Err(_) => {
                 // any object with center / rotation / half_extents (e.g. a pure-Python Cuboid)
-                let center: PyArrayLike1<f64, AllowTypeChange> = item.getattr("center")?.extract()?;
-                let rotation: PyArrayLike2<f64, AllowTypeChange> = item.getattr("rotation")?.extract()?;
-                let h: PyArrayLike1<f64, AllowTypeChange> = item.getattr("half_extents")?.extract()?;
+                let center: PyArrayLike1<f64, AllowTypeChange> =
+                    item.getattr("center")?.extract()?;
+                let rotation: PyArrayLike2<f64, AllowTypeChange> =
+                    item.getattr("rotation")?.extract()?;
+                let h: PyArrayLike1<f64, AllowTypeChange> =
+                    item.getattr("half_extents")?.extract()?;
                 let mut c = Cuboid::new(
                     Point3::from(vec3_from(&center, "center")?),
                     mat3_from(&rotation, "rotation")?,
                     vec3_from(&h, "half_extents")?,
                 )
                 .map_err(cuboid_error)?;
-                if let Ok(Some(l)) = item.getattr("label").and_then(|l| l.extract::<Option<i64>>()) {
+                if let Ok(Some(l)) = item
+                    .getattr("label")
+                    .and_then(|l| l.extract::<Option<i64>>())
+                {
                     c.label = (l >= 0).then_some(l as usize);
                 }
                 out.push(c);
@@ -421,13 +504,22 @@ fn cuboids_to_py<'py>(py: Python<'py>, cuboids: &[Cuboid]) -> PyResult<Bound<'py
 // Pipeline functions
 // ----------------------------------------------------------------------------------------
 
-fn optional_normals(normals: Option<PyArrayLike2<'_, f64, AllowTypeChange>>, n: usize) -> PyResult<Option<Vec<Vector3<f64>>>> {
+fn optional_normals(
+    normals: Option<PyArrayLike2<'_, f64, AllowTypeChange>>,
+    n: usize,
+) -> PyResult<Option<Vec<Vector3<f64>>>> {
     match normals {
         None => Ok(None),
         Some(a) => {
-            let v: Vec<Vector3<f64>> = points_from(&a, "normals")?.into_iter().map(|p| p.coords).collect();
+            let v: Vec<Vector3<f64>> = points_from(&a, "normals")?
+                .into_iter()
+                .map(|p| p.coords)
+                .collect();
             if v.len() != n {
-                return Err(PyValueError::new_err(format!("normals has {} rows, points has {n}", v.len())));
+                return Err(PyValueError::new_err(format!(
+                    "normals has {} rows, points has {n}",
+                    v.len()
+                )));
             }
             Ok(Some(v))
         }
@@ -463,7 +555,11 @@ fn face_costs_py<'py>(
     let nrm = optional_normals(normals, pts.len())?;
     let e = face_costs(&c, &pts, nrm.as_deref(), sigma, normal_weight);
     let n = e.len();
-    Ok(Array2::from_shape_vec((n, 6), e.into_iter().flatten().collect()).unwrap().into_pyarray(py))
+    Ok(
+        Array2::from_shape_vec((n, 6), e.into_iter().flatten().collect())
+            .unwrap()
+            .into_pyarray(py),
+    )
 }
 
 /// (N,) cost of each point if this cuboid were the only box (truncated at outlier_cost).
@@ -483,7 +579,9 @@ fn point_costs_py<'py>(
     let c = cuboid_from(cuboid)?;
     let pts = points_from(&points, "points")?;
     let nrm = optional_normals(normals, pts.len())?;
-    let (v, _) = run(py, threads, || point_costs(&c, &pts, nrm.as_deref(), sigma, normal_weight, outlier_cost))?;
+    let (v, _) = run(py, threads, || {
+        point_costs(&c, &pts, nrm.as_deref(), sigma, normal_weight, outlier_cost)
+    })?;
     Ok(Array1::from(v).into_pyarray(py))
 }
 
@@ -508,7 +606,15 @@ fn assign_points_py<'py>(
     let pts = points_from(&points, "points")?;
     let nrm = optional_normals(normals, pts.len())?;
     let (asg, _) = run(py, threads, || {
-        assign_points(&pts, &boxes, nrm.as_deref(), sigma, normal_weight, outlier_cost, min_face_points)
+        assign_points(
+            &pts,
+            &boxes,
+            nrm.as_deref(),
+            sigma,
+            normal_weight,
+            outlier_cost,
+            min_face_points,
+        )
     })?;
     for (item, support) in cuboids.try_iter()?.zip(&asg.face_support) {
         let item = item?;
@@ -543,18 +649,33 @@ fn optimize_cuboid_py<'py>(
             if (0..6).contains(&v) {
                 Ok(v as usize)
             } else {
-                Err(PyIndexError::new_err(format!("face index {v} is not in 0..5")))
+                Err(PyIndexError::new_err(format!(
+                    "face index {v} is not in 0..5"
+                )))
             }
         })
         .collect::<PyResult<_>>()?;
     if f.len() != pts.len() {
-        return Err(PyValueError::new_err("points and faces must have the same length"));
+        return Err(PyValueError::new_err(
+            "points and faces must have the same length",
+        ));
     }
     let nrm = optional_normals(normals, pts.len())?;
-    let other = other_points.map(|o| points_from(&o, "other_points")).transpose()?;
+    let other = other_points
+        .map(|o| points_from(&o, "other_points"))
+        .transpose()?;
     let p = params_from(params_json)?;
     let (fitted, _) = run(py, threads, || {
-        optimize_cuboid(&c, &pts, &f, sigma, spacing, nrm.as_deref(), other.as_deref(), &p)
+        optimize_cuboid(
+            &c,
+            &pts,
+            &f,
+            sigma,
+            spacing,
+            nrm.as_deref(),
+            other.as_deref(),
+            &p,
+        )
     })?;
     Ok(PyCuboid::wrap(fitted))
 }
@@ -577,7 +698,11 @@ fn snapshots_to_py<'py>(py: Python<'py>, history: &[Snapshot]) -> PyResult<Bound
     PyList::new(py, items)
 }
 
-fn lloyd_to_py<'py>(py: Python<'py>, r: &LloydResult, threads: usize) -> PyResult<Bound<'py, PyDict>> {
+fn lloyd_to_py<'py>(
+    py: Python<'py>,
+    r: &LloydResult,
+    threads: usize,
+) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("cuboids", cuboids_to_py(py, &r.cuboids)?)?;
     d.set_item("assignment", assignment_to_py(py, &r.assignment)?)?;
@@ -610,12 +735,25 @@ fn generalized_lloyd_py<'py>(
     let nrm = optional_normals(normals, pts.len())?;
     let p = params_from(params_json)?;
     let (r, n) = run(py, threads, || {
-        generalized_lloyd(&pts, &boxes, nrm.as_deref(), sigma, spacing, &p, stage, history)
+        generalized_lloyd(
+            &pts,
+            &boxes,
+            nrm.as_deref(),
+            sigma,
+            spacing,
+            &p,
+            stage,
+            history,
+        )
     })?;
     lloyd_to_py(py, &r, n)
 }
 
-fn result_to_py<'py>(py: Python<'py>, r: &SegmentationResult, threads: usize) -> PyResult<Bound<'py, PyDict>> {
+fn result_to_py<'py>(
+    py: Python<'py>,
+    r: &SegmentationResult,
+    threads: usize,
+) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("cuboids", cuboids_to_py(py, &r.cuboids)?)?;
     d.set_item("labels", labels_to_py(py, &r.labels))?;
@@ -623,13 +761,19 @@ fn result_to_py<'py>(py: Python<'py>, r: &SegmentationResult, threads: usize) ->
     d.set_item("objective", r.objective)?;
     d.set_item("sigma", r.sigma)?;
     d.set_item("spacing", r.spacing)?;
-    d.set_item("normals", rows_to_py(py, r.normals.iter().map(|n| (*n).into())))?;
+    d.set_item(
+        "normals",
+        rows_to_py(py, r.normals.iter().map(|n| (*n).into())),
+    )?;
     let patches: Vec<Bound<'py, PyDict>> = r
         .patches
         .iter()
         .map(|p| {
             let pd = PyDict::new(py);
-            pd.set_item("indices", Array1::from_iter(p.indices.iter().map(|&i| i as i64)).into_pyarray(py))?;
+            pd.set_item(
+                "indices",
+                Array1::from_iter(p.indices.iter().map(|&i| i as i64)).into_pyarray(py),
+            )?;
             pd.set_item("normal", vec3_to_py(py, &p.normal))?;
             pd.set_item("centroid", vec3_to_py(py, &p.centroid.coords))?;
             pd.set_item("rms", p.rms)?;
@@ -682,8 +826,14 @@ fn default_params_json() -> String {
 
 /// Closest proper rotation to a 3x3 matrix (orthogonal Procrustes).
 #[pyfunction(name = "project_to_rotation")]
-fn project_to_rotation_py<'py>(py: Python<'py>, m: PyArrayLike2<'py, f64, AllowTypeChange>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    Ok(mat3_to_py(py, project_to_rotation(&mat3_from(&m, "matrix")?).matrix()))
+fn project_to_rotation_py<'py>(
+    py: Python<'py>,
+    m: PyArrayLike2<'py, f64, AllowTypeChange>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    Ok(mat3_to_py(
+        py,
+        project_to_rotation(&mat3_from(&m, "matrix")?).matrix(),
+    ))
 }
 
 #[pymodule]
@@ -697,7 +847,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("point_costs", wrap_pyfunction!(point_costs_py, m)?)?;
     m.add("assign_points", wrap_pyfunction!(assign_points_py, m)?)?;
     m.add("optimize_cuboid", wrap_pyfunction!(optimize_cuboid_py, m)?)?;
-    m.add("generalized_lloyd", wrap_pyfunction!(generalized_lloyd_py, m)?)?;
+    m.add(
+        "generalized_lloyd",
+        wrap_pyfunction!(generalized_lloyd_py, m)?,
+    )?;
     m.add("segment_cuboids", wrap_pyfunction!(segment_cuboids_py, m)?)?;
     m.add_function(wrap_pyfunction!(default_params_json, m)?)?;
     m.add_function(wrap_pyfunction!(project_to_rotation_py, m)?)?;
