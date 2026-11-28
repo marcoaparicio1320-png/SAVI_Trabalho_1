@@ -1,15 +1,13 @@
 import json
 from pathlib import Path
 
-import cv2
 import hdbscan
 import matplotlib.pyplot as plt
 import numpy as np
 import open3d as o3d
 
-# from sklearn.cluster import DBSCAN
 from scipy.spatial import cKDTree
-from skimage.color import deltaE_ciede2000
+from skimage.color import deltaE_ciede2000, rgb2lab
 
 from cuboid_seg import SegmentationParams, segment_cuboids, visualization
 
@@ -42,7 +40,7 @@ def rgb_to_lab(rgb):
     if arr.max() > 1.0:
         arr = arr / 255.0
     arr = np.ascontiguousarray(arr.reshape(-1, 1, 3))
-    return cv2.cvtColor(arr, cv2.COLOR_RGB2Lab).reshape(-1, 3)
+    return rgb2lab(arr).reshape(-1, 3)
 
 
 def fit_ridge(ab_k):
@@ -96,28 +94,6 @@ def split_by_color(
     _, nn = tree_ab.query(lab[~real, 1:], k=1)
     classes[~real] = classes[real][nn[:]]
 
-    # # ---- 3. union-find on subsample: same colour class + spatial r3d ----
-    points_downsampled = down_sampled_cloud.points
-
-    tree3d = cKDTree(points_downsampled)
-    # nn_dist, _ = tree3d.query(points_downsampled, k=2)
-    # r3d = r3d_factor * np.median(nn_dist[:, 1])
-    # print(f"[colour-seg] r3d={r3d:.4f}")
-
-    # uf = UnionFind(len(points_downsampled))
-    # pairs = tree3d.query_ball_point(points_downsampled, r=r3d)
-    # for i, neighbour in enumerate(pairs):
-    #     ci = classes[i]
-    #     for j in neighbour:
-    #         if j > i and classes[j] == ci:
-    #             uf.union(i, j)
-
-    # roots = np.array([uf.find(i) for i in range(len(points_downsampled))])
-    # # segment id = (colour_class, spatial_component)
-    # key = classes.astype(np.int64) * (len(points_downsampled) + 1) + roots
-    # _, seg_ds = np.unique(key, return_inverse=True)
-    # print(f"[colour-seg] segments (subsample): {seg_ds.max()+1}")
-
     # ---- 2c. merge perceptually-close classes (CIEDE2000) ----
     K = classes.max() + 1
     if K > 1:
@@ -131,8 +107,10 @@ def split_by_color(
                     uf.union(i, j)
         roots = np.array([uf.find(k) for k in range(K)])
         _, classes = np.unique(roots[classes], return_inverse=True)
-        # print(f"[colour-seg] after ΔE merge: {classes.max()+1} classes")
+        if should_plot:
+            print(f"[colour-seg] after ΔE merge: {classes.max() + 1} classes")
 
+        K = classes.max() + 1
         ab = lab[:, 1:3]  # ridge lives in ab
 
         # ridge-merge parameters (tune these; they have geometric meaning)
@@ -222,9 +200,10 @@ def split_by_color(
     if should_plot:
         plot_class_colours(lab, classes)
     # ---- 4. propagate segments to full cloud by 3D NN ----
+    points_downsampled = down_sampled_cloud.points
     points_original = np.asarray(cloud.points)
+    tree3d = cKDTree(points_downsampled)
     _, nn = tree3d.query(points_original, k=1)
-    # labels = seg_ds[nn]
     labels = classes[nn]
     return labels
 
