@@ -314,11 +314,17 @@ def extract_box(cloud: o3d.geometry.PointCloud, should_plot: bool = False):
         beta = max(1837.5, 12.25 * 0.025 * n_pts)
         params = SegmentationParams(
             box_penalty=beta,
-            sigma_floor_spacing=0.5,
+            sigma_floor_spacing=0.6,
             patch_dist_sigmas=5.0,  # default 3.0: makes each planar patch thicker so a face won't split in two
             patch_angle_deg=22.0,  # default 15.0: absorbs gentle depth-sensor curvature across a face
+            stall_patience= 3,
+            near_fraction=0.0,
         )
         result = segment_cuboids(pts, params)
+        
+        # from cuboid_seg.visualization import browse_iterations
+        # slideshow_stages(pts, result)
+        # browse_iterations(pts, result)
 
         # Inspect pipeline log, scales, and detected boxes
         for line in result.log:
