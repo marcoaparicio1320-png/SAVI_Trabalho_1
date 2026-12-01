@@ -3,6 +3,9 @@ Trabalho1-prof
 .idea/
 *.zip
 detected_boxes.json
+out/
+scenes/*
+!scenes/.gitkeep
 
 # rust
 target

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from contextlib import contextmanager
 
 import hdbscan
 import matplotlib.pyplot as plt
@@ -62,6 +63,8 @@ def split_by_color(
     dE_merge_thresh: float = 10.0,
     should_plot: bool = False,
     r3d_factor=2.5,
+    verbose: bool = False,
+    show_3d: bool = False,
 ):
 
     # 1. Downsample
@@ -69,7 +72,7 @@ def split_by_color(
         down_sampled_cloud = cloud.voxel_down_sample(downsample_size)
     else:
         down_sampled_cloud = cloud
-    if should_plot:
+    if show_3d:
         o3d.visualization.draw_geometries([down_sampled_cloud])
     lab = rgb_to_lab(np.asarray(down_sampled_cloud.colors) * 255.0)
 
@@ -80,7 +83,7 @@ def split_by_color(
         core_dist_n_jobs=-1,
     )
     classes = model.fit_predict(lab[:, 1:])
-    if should_plot:
+    if verbose:
         n_cls = classes.max() + 1
         n_noise = int((classes < 0).sum())
         print(
@@ -107,7 +110,7 @@ def split_by_color(
                     uf.union(i, j)
         roots = np.array([uf.find(k) for k in range(K)])
         _, classes = np.unique(roots[classes], return_inverse=True)
-        if should_plot:
+        if verbose:
             print(f"[colour-seg] after ΔE merge: {classes.max() + 1} classes")
 
         K = classes.max() + 1
@@ -142,7 +145,7 @@ def split_by_color(
 
         n_line_like = sum(1 for r in ridges if r is not None and r["aniso"] > 3.0)
         n_valid = sum(1 for r in ridges if r is not None)
-        if should_plot:
+        if verbose:
             print(
                 f"[colour-seg] {n_line_like}/{n_valid} classes are line-like (aniso > 3)"
             )
@@ -191,7 +194,7 @@ def split_by_color(
 
         roots = np.array([uf.find(k) for k in range(K)])
         _, classes = np.unique(roots[classes], return_inverse=True)
-        if should_plot:
+        if verbose:
             print(
                 f"[colour-seg] after ridge merge: {classes.max() + 1} classes "
                 f"(parallel_cos={parallel_cos}, perp_eps={perp_eps}, gap_eps={along_gap_eps})"
@@ -208,7 +211,7 @@ def split_by_color(
     return labels
 
 
-def plot_class_colours(lab, classes):
+def plot_class_colours(lab, classes, verbose=False):
     """
     lab     : (N, 3) full Lab per subsample point
     classes : (N,)   class id per subsample point (>= 0)
@@ -254,15 +257,16 @@ def plot_class_colours(lab, classes):
     ax.set_title("ab distribution, X = class centroids")
 
     plt.tight_layout()
-    plt.show()
 
     # --- (3) print pairwise ΔE2000 for the classes, sorted ---
-    dE = deltaE_ciede2000(centroids[:, None, :], centroids[None, :, :])
-    iu = np.triu_indices(K, k=1)
-    pairs = sorted(zip(dE[iu], iu[0], iu[1]))
-    print("\npairwise ΔE2000 (ascending):")
-    for d, i, j in pairs:
-        print(f"  {i:3d} vs {j:3d}: {d:6.2f}")
+    if verbose:
+        dE = deltaE_ciede2000(centroids[:, None, :], centroids[None, :, :])
+        iu = np.triu_indices(K, k=1)
+        pairs = sorted(zip(dE[iu], iu[0], iu[1]))
+        print("\npairwise ΔE2000 (ascending):")
+        for d, i, j in pairs:
+            print(f"  {i:3d} vs {j:3d}: {d:6.2f}")
+    return fig
 
 
 def show_color_classes(points, labels):
@@ -278,15 +282,46 @@ def show_color_classes(points, labels):
     o3d.visualization.draw_geometries([pcd])
 
 
-def extract_box(cloud: o3d.geometry.PointCloud, should_plot: bool = False):
-    cloud, ind = cloud.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
+@contextmanager
+def collect_figures(sink: list, enabled: bool = True):
+    """Collect the matplotlib figures created inside the block into `sink`.
+
+    Nothing is shown: the caller decides what to do with them (show, save, close).
+    """
+    before = set(plt.get_fignums())
+    try:
+        yield sink
+    finally:
+        if enabled:
+            sink.extend(plt.figure(n) for n in plt.get_fignums() if n not in before)
+
+
+def extract_boxes(
+    cloud: o3d.geometry.PointCloud,
+    should_plot: bool = False,
+    verbose: bool = False,
+    show_3d: bool = False,
+):
+    """Extract one cuboid per box from a (merged) point cloud.
+
+    should_plot  build the matplotlib figures and return them (never shown here)
+    verbose      print progress and per-box details
+    show_3d      open the blocking Open3D windows (single-scene debugging only)
+
+    Returns (cuboids, figures). The cuboids are in the same frame as `cloud`.
+    """
+    figures = []
+    log = print if verbose else (lambda *args, **kwargs: None)
 
     # 1. Clean outliers once on the full scene
     cloud, _ = cloud.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
 
     # 2. Segment by color
-    labels = split_by_color(cloud)
-    if should_plot:
+    with collect_figures(figures, enabled=should_plot):
+        labels = split_by_color(
+            cloud, should_plot=should_plot, verbose=verbose, show_3d=show_3d
+        )
+    if show_3d:
         show_color_classes(cloud.points, labels)
 
     all_cuboids = []
@@ -307,42 +342,43 @@ def extract_box(cloud: o3d.geometry.PointCloud, should_plot: bool = False):
 
         # Skip clusters too small to form a valid cuboid
         if n_pts < 150:
-            print(f"Skipping cluster {label} (fewer than 150 points)")
+            log(f"Skipping cluster {label} (fewer than 150 points)")
             continue
 
-        # Keeps ~2.5% of cloud as the threshold (~1837 at 6k pts, ~9500 at 31k pts)
+        seed = int(np.random.default_rng().integers(0, 2**63))
         beta = max(1837.5, 12.25 * 0.025 * n_pts)
         params = SegmentationParams(
             box_penalty=beta,
             sigma_floor_spacing=0.6,
             patch_dist_sigmas=5.0,  # default 3.0: makes each planar patch thicker so a face won't split in two
             patch_angle_deg=22.0,  # default 15.0: absorbs gentle depth-sensor curvature across a face
-            stall_patience= 3,
+            stall_patience=3,
             near_fraction=0.0,
+            seed=seed,
         )
         result = segment_cuboids(pts, params)
-        
+
         # from cuboid_seg.visualization import browse_iterations
-        # slideshow_stages(pts, result)
         # browse_iterations(pts, result)
 
         # Inspect pipeline log, scales, and detected boxes
         for line in result.log:
-            print(" ", line)
+            log(" ", line)
         for k, box in enumerate(result.cuboids):
             n_box_pts = int(np.sum(result.labels == k))
-            print(
+            log(
                 f"  Box {k}: dims={np.round(box.dimensions, 4)}, center={np.round(box.center, 4)}, pts={n_box_pts}"
             )
 
         all_cuboids.extend(result.cuboids)
 
-        if should_plot:
+        if show_3d:
             o3d.visualization.draw_geometries([cluster])
-            visualization.plot_pipeline(pts, result)
-            plt.show()
+        if should_plot:
+            with collect_figures(figures):
+                visualization.plot_pipeline(pts, result)
 
-    return all_cuboids
+    return all_cuboids, figures
 
 
 def save_cuboids_to_json(cuboids, filepath: str = "cuboids.json") -> None:
@@ -377,7 +413,10 @@ def main():
     point_cloud = o3d.io.read_point_cloud(cloud_path)
     o3d.visualization.draw_geometries([point_cloud])
 
-    boxes = extract_box(point_cloud, should_plot=True)
+    boxes, figures = extract_boxes(
+        point_cloud, should_plot=True, verbose=True, show_3d=True
+    )
+    plt.show()
 
     output_path = Path(__file__).parent / "detected_boxes.json"
     save_cuboids_to_json(boxes, output_path)
