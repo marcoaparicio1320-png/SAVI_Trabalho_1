@@ -3,7 +3,7 @@ União das nuvens de pontos de uma cena e extração das caixas (SAVI - Trabalho
 
 Uso a partir de outro ficheiro
 ------------------------------
-    from uniao_caixas import unir_caixas
+    from cloud_union import unir_caixas
 
     nuvem_caixas, T = unir_caixas("Trabalho1-prof/simulator/scenes/new_scene_Exposure")
 
@@ -18,20 +18,24 @@ pasta_saida="..." grava caixas.ply e transformacoes.json nessa pasta.
 
 Uso pela linha de comandos
 --------------------------
-    python uniao_caixas.py [pasta_da_cena] [--saida PASTA] [--mostrar]
+    python cloud_union.py [pasta_da_cena] [--saida PASTA] [--mostrar]
 
 Passos
 ------
-1. Preparar cada nuvem: referencial de gravidade (z vertical, chão em z = 0),
-   normais, descritores FPFH, brilho e contraste médios (nuvem inteira).
-2. Registar os pares vizinhos (e o fecho do ciclo) com RANSAC de 4 graus de liberdade
-   + ICP. Se alguma nuvem ficar sem nenhum par válido, recuperam-se os melhores pares
-   descartados que a liguem.
-3. Otimização do grafo de poses (distribui o erro pelo ciclo todo).
-4. Otimização da cor: um s e um b por nuvem (cor' = s * cor + b), com o `minimize`,
-   iguala o brilho e o contraste entre vistas, com regularização ridge.
-5. Extração das caixas em cada vista, união no referencial da câmara 0 e limpeza final.
+1. Preparar cada nuvem (em paralelo): referencial de gravidade (z vertical, chão em
+   z = 0), normais, descritores FPFH, brilho e contraste médios (nuvem inteira).
+2. Otimização da cor: um s e um b por nuvem (cor' = s * cor + b), com o `minimize`,
+   iguala o brilho e o contraste entre vistas, com regularização ridge. A correção é
+   aplicada às caixas no passo 5 (o registo só usa geometria).
+3. Registar os pares vizinhos (e o fecho do ciclo), em paralelo, com RANSAC de 4 graus
+   de liberdade + GICP + ICP ponto-a-plano. Se alguma nuvem ficar sem nenhum par
+   válido, recuperam-se os melhores pares descartados que a liguem.
+4. Otimização do grafo de poses (distribui o erro pelo ciclo todo).
+5. Extração das caixas em cada vista (em paralelo): pontos mais de TABLE_TOL acima da
+   mesa, mais os lados das caixas dentro dessa faixa (normal horizontal). União no
+   referencial da câmara 0 e limpeza final.
 
+O paralelo usa threads: funciona igual quando o ficheiro é importado por outro código.
 Não há seed fixa: o RANSAC é aleatório, por isso duas execuções podem dar resultados
 ligeiramente diferentes. O ground_truth.json não é usado: só são precisas as nuvens.
 """
@@ -40,6 +44,7 @@ import argparse
 import copy
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -94,9 +99,18 @@ MIN_FITNESS = 0.28  # abaixo disto o par é descartado (a não ser que
 PLANE_DIST = 0.02
 VERTICAL_TOL = 0.1
 VERTICAL_NORMAL_RADIUS = 0.03
-TABLE_TOL = 0.02
+TABLE_TOL = 0.02  # caixas = pontos mais de 2 cm acima da mesa (mais os lados, abaixo)
 CLUSTER_EPS = 0.03
 CLUSTER_MIN = 10
+
+# Lados das caixas dentro da faixa de TABLE_TOL junto à mesa
+SIDE_NORMAL_RADIUS = 0.015  # raio das normais na faixa (calculadas sem o tampo da mesa)
+SIDE_MAX_UP = 0.5  # |normal · vertical| < 0.5: normal a menos de 30° da horizontal
+SIDE_DIST = 0.015  # distância horizontal máxima a um ponto de caixa já encontrado
+SIDE_MIN_HEIGHT = -0.005  # aceita até 0,5 cm abaixo do plano da mesa (ruído)
+
+# Paralelo (threads). None = o Python escolhe pelo número de núcleos
+MAX_WORKERS = None
 
 # Otimização da cor
 RIDGE_LAMBDA = 0.01
@@ -294,7 +308,10 @@ def gicp(src, tgt, T, scales=SELECT_SCALES, iters=30):
 
 
 def icp(src, tgt, T, scales=ICP_SCALES, iters=100):
-    # ICP ponto-a-plano com kernel robusto (Tukey), multi-escala, nas nuvens finas
+    # ICP ponto-a-plano com kernel robusto (Tukey), multi-escala, nas nuvens finas.
+    # Só geometria: o Colored ICP foi testado e aumentou o erro das poses (0,14 -> 0,44 cm
+    # na new_scene_Exposure), porque as faces das caixas têm cor quase uniforme e ainda há
+    # diferenças de cor entre vistas.
     for dist in scales:
         T = reg.registration_icp(
             src,
@@ -458,13 +475,17 @@ def get_aligned_with_direction(cloud, direction, tol_radians=VERTICAL_TOL):
     return np.flatnonzero(theta < tol_radians)
 
 
-def points_above_table(points, table_plane, floor_plane, tol=TABLE_TOL):
-    # índices dos pontos acima do plano da mesa (mais de `tol`)
+def height_above_table(points, table_plane, floor_plane):
+    # altura (m) de cada ponto acima do plano da mesa; o "cima" vem da normal do chão
     up = floor_plane[:3]
     table_plane = table_plane * np.sign(table_plane[:3] @ up)
     above_sign = -np.sign(table_plane[3] - floor_plane[3])
-    height = (points @ table_plane[:3] + table_plane[3]) * above_sign
-    return np.flatnonzero(height > tol)
+    return (points @ table_plane[:3] + table_plane[3]) * above_sign
+
+
+def points_above_table(points, table_plane, floor_plane, tol=TABLE_TOL):
+    # índices dos pontos acima do plano da mesa (mais de `tol`)
+    return np.flatnonzero(height_above_table(points, table_plane, floor_plane) > tol)
 
 
 def seeded_cluster(seed, target, eps=CLUSTER_EPS, min_points=CLUSTER_MIN):
@@ -506,7 +527,45 @@ def extract_boxes(pc, floor_plane):
         np.asarray(remaining.points), table_plane, floor_plane
     )
     above = remaining.select_by_index(above_idx)
-    return seeded_cluster(table, above)
+    boxes = seeded_cluster(table, above)
+    return add_box_sides(boxes, remaining, table_plane, floor_plane)
+
+
+def add_box_sides(boxes, remaining, table_plane, floor_plane):
+    # Recupera os lados das caixas que ficaram na faixa de TABLE_TOL junto à mesa: pontos
+    # dessa faixa com normal horizontal (paredes laterais) e que estão, na horizontal, a
+    # menos de SIDE_DIST de um ponto de caixa já encontrado (assim a borda da mesa e outros
+    # objetos ficam de fora).
+    if boxes.is_empty():
+        return boxes
+    up = floor_plane[:3]
+    h = height_above_table(np.asarray(remaining.points), table_plane, floor_plane)
+    band = remaining.select_by_index(
+        np.flatnonzero((h > SIDE_MIN_HEIGHT) & (h <= TABLE_TOL))
+    )
+    if band.is_empty():
+        return boxes
+
+    # normais com raio pequeno, só com a faixa e as caixas (sem o tampo da mesa), para os
+    # lados não ficarem com a normal inclinada pela mesa
+    n_band = len(band.points)
+    combined = band + boxes
+    combined.estimate_normals(
+        o3d.geometry.KDTreeSearchParamHybrid(radius=SIDE_NORMAL_RADIUS, max_nn=30)
+    )
+    side = np.abs(np.asarray(combined.normals)[:n_band] @ up) < SIDE_MAX_UP
+    side_idx = np.flatnonzero(side)
+    if len(side_idx) == 0:
+        return boxes
+
+    # distância horizontal (projeção no plano da mesa) ao ponto de caixa mais próximo
+    def horizontal(p):
+        return p - np.outer(p @ up, up)
+
+    tree = cKDTree(horizontal(np.asarray(boxes.points)))
+    dist, _ = tree.query(horizontal(np.asarray(band.points)[side_idx]), k=1)
+    keep = side_idx[dist < SIDE_DIST]
+    return boxes + band.select_by_index(keep)
 
 
 # --------------------------------------------------------------------------------------------
@@ -582,19 +641,38 @@ def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
             f"São precisas pelo menos 2 nuvens em {scene / 'point_clouds'}"
         )
 
-    # 1. Preparar: referencial de gravidade + descritores + brilho e contraste
-    clouds = [prepare_cloud(f) for f in files]
+    # 1. Preparar (em paralelo): referencial de gravidade + descritores + brilho e contraste
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        clouds = list(pool.map(prepare_cloud, files))
 
-    # 2. Registar os pares vizinhos e o fecho do ciclo
+    # 2. Otimizar o brilho e o contraste das nuvens, antes do registo
+    brightness = np.array([c["brightness"] for c in clouds])
+    contrast = np.array([c["contrast"] for c in clouds])
+    s, b = optimize_colors(brightness, contrast)
+    print("   brilho antes:    ", np.round(brightness, 3))
+    print("   brilho depois:   ", np.round(s * brightness + b, 3))
+    print("   contraste antes: ", np.round(contrast, 3))
+    print("   contraste depois:", np.round(np.abs(s) * contrast, 3))
+    print("   s:", np.round(s, 3))
+    print("   b:", np.round(b, 3))
+    # s e b são aplicados às caixas no passo 5. O registo só usa geometria.
+
+    # 3. Registar os pares vizinhos e o fecho do ciclo (em paralelo)
     pairs = [(i, i + 1) for i in range(n - 1)]
     if n > 2:
         pairs.append((0, n - 1))
     pairs = sorted({(min(p), max(p)) for p in pairs})
 
-    rng = np.random.default_rng()  # sem seed fixa
+    def register(pair):
+        i, j = pair
+        # cada par tem o seu gerador aleatório (sem seed fixa)
+        return register_pair(clouds[j], clouds[i], np.random.default_rng())
+
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        registered = list(pool.map(register, pairs))
+
     edges, rejected = {}, {}
-    for i, j in pairs:
-        T_g, fit = register_pair(clouds[j], clouds[i], rng)
+    for (i, j), (T_g, fit) in zip(pairs, registered):
         msg = f"   par {j} -> {i}: fitness {fit:.2f}"
         if T_g is None:
             print(msg + "  (sem solução)")
@@ -608,25 +686,19 @@ def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
             print(msg + "  (descartado)")
     edges = connect_graph(n, edges, rejected)
 
-    # 3. Otimização global das poses (T_camera0_camera_i)
+    # 4. Otimização global das poses (T_camera0_camera_i)
     poses = optimize_poses(clouds, edges)
 
-    # 4. Otimizar o brilho e o contraste das nuvens
-    brightness = np.array([c["brightness"] for c in clouds])
-    contrast = np.array([c["contrast"] for c in clouds])
-    s, b = optimize_colors(brightness, contrast)
-    print("   brilho antes:    ", np.round(brightness, 3))
-    print("   brilho depois:   ", np.round(s * brightness + b, 3))
-    print("   contraste antes: ", np.round(contrast, 3))
-    print("   contraste depois:", np.round(np.abs(s) * contrast, 3))
-    print("   s:", np.round(s, 3))
-    print("   b:", np.round(b, 3))
+    # 5. Extrair as caixas de cada vista (em paralelo) e unir no referencial da câmara 0
+    def boxes_of_view(i):
+        boxes = extract_boxes(load_cloud(files[i], MERGE_VOXEL), clouds[i]["floor"])
+        return correct_colors(boxes, s[i], b[i]).transform(poses[i])
 
-    # 5. Extrair as caixas de cada vista e unir no referencial da câmara 0
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        views = list(pool.map(boxes_of_view, range(n)))
     boxes_after = o3d.geometry.PointCloud()
-    for i, (f, T) in enumerate(zip(files, poses)):
-        boxes = extract_boxes(load_cloud(f, MERGE_VOXEL), clouds[i]["floor"])
-        boxes_after += correct_colors(boxes, s[i], b[i]).transform(T)
+    for view in views:
+        boxes_after += view
 
     # limpeza final: junta os pontos repetidos e tira pontos soltos
     boxes_after = boxes_after.voxel_down_sample(MERGE_VOXEL)

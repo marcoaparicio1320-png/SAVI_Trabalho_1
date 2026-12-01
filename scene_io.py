@@ -21,7 +21,6 @@ import numpy as np
 
 CLOUDS_SUBDIR = "point_clouds"
 GT_FILENAME = "ground_truth.json"
-RESULT_FILENAME = "result.json"
 
 
 def cloud_files(scene: Path) -> list[Path]:

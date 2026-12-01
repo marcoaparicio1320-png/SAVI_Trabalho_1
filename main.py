@@ -24,7 +24,6 @@ from rich.progress import (
 from rich.table import Table
 
 from scene_io import (
-    RESULT_FILENAME,
     camera_names,
     cloud_files,
     has_ground_truth,
@@ -35,9 +34,7 @@ from scene_io import (
 if TYPE_CHECKING:
     from metrics import Score
 
-DEFAULT_SCENES_DIR = (
-    Path(__file__).resolve().parent / "scenes"
-)
+DEFAULT_SCENES_DIR = Path(__file__).resolve().parent / "scenes"
 ALL_SCENES = "__all__"
 
 # `console` is bound to the real stdout on purpose: quiet() swaps sys.stdout while the
@@ -179,6 +176,7 @@ def run_scene(
     make_figures: bool,
     show_3d: bool,
     verbose: bool,
+    use_gt: bool,
     on_stage: Callable[[str], None],
 ) -> SceneResult:
     # Imported lazily so --help and the prompts stay fast.
@@ -213,16 +211,17 @@ def run_scene(
     on_stage("writing result")
     names = camera_names(scene)
     result.result_path = write_result(
-        output / scene.name / RESULT_FILENAME, names, poses, boxes
+        output / f"{scene.name}.json", names, poses, boxes
     )
-    gt = load_ground_truth(scene)
-    if gt is not None:
-        on_stage("scoring")
-        result.n_gt = len(gt)
-        result.score = score_boxes(boxes, gt)
-        gt_cameras = load_ground_truth_cameras(scene) or {}
-        # camera 0 is the reference (identity by definition), so it is left out
-        result.cam_errors = camera_errors(names[1:], poses[1:], gt_cameras)
+    if use_gt:
+        gt = load_ground_truth(scene)
+        if gt is not None:
+            on_stage("scoring")
+            result.n_gt = len(gt)
+            result.score = score_boxes(boxes, gt)
+            gt_cameras = load_ground_truth_cameras(scene) or {}
+            # camera 0 is the reference (identity by definition), so it is left out
+            result.cam_errors = camera_errors(names[1:], poses[1:], gt_cameras)
 
     result.seconds = time.perf_counter() - t0
     return result
@@ -253,6 +252,7 @@ def run_many(
     show_plots: bool,
     save_plots: bool,
     show_3d: bool,
+    use_gt: bool,
 ) -> list[SceneResult]:
     results: list[SceneResult] = []
     with Progress(
@@ -277,6 +277,7 @@ def run_many(
                     make_figures=show_plots or save_plots,
                     show_3d=show_3d,
                     verbose=verbose,
+                    use_gt=use_gt,
                     on_stage=on_stage,
                 )
                 if save_plots:
@@ -312,6 +313,7 @@ def show_summary(
     show_plots: bool,
     save_plots: bool,
     show_3d: bool,
+    use_gt: bool,
 ) -> None:
     plots = (
         ", ".join(x for x, on in (("show", show_plots), ("save", save_plots)) if on)
@@ -326,6 +328,7 @@ def show_summary(
     t.add_row("[dim]verbose[/]", "yes" if verbose else "no")
     t.add_row("[dim]plots[/]", plots)
     t.add_row("[dim]3D windows[/]", "yes" if show_3d else "no")
+    t.add_row("[dim]ground truth[/]", "yes" if use_gt else "no")
     console.print(Panel(t, title="Run settings", border_style="green", expand=False))
 
 
@@ -399,7 +402,7 @@ def report(results: list[SceneResult], verbose: bool) -> None:
         where = (
             written[0]
             if len(written) == 1
-            else f"{written[0].parent.parent} ({len(written)} files)"
+            else f"{written[0].parent} ({len(written)} files)"
         )
         console.print(f"[green]{OK_MARK}[/] Result file(s): {where}")
 
@@ -463,6 +466,11 @@ def parse_args(argv=None):
         default=Path("out"),
         help="Output directory: <output>/<scene>/result.json and figures.",
     )
+    p.add_argument(
+        "--gt",
+        action="store_true",
+        help="Compare predictions and camera poses against ground_truth.json.",
+    )
     return p.parse_args(argv)
 
 
@@ -496,7 +504,7 @@ def main(argv=None) -> int:
 
     args.output.mkdir(parents=True, exist_ok=True)
     show_summary(
-        scenes, args.output, args.verbose, show_plots, args.save_plots, show_3d
+        scenes, args.output, args.verbose, show_plots, args.save_plots, show_3d, args.gt
     )
 
     results = run_many(
@@ -506,6 +514,7 @@ def main(argv=None) -> int:
         show_plots=show_plots,
         save_plots=args.save_plots,
         show_3d=show_3d,
+        use_gt=args.gt,
     )
     report(results, args.verbose)
 

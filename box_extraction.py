@@ -346,13 +346,14 @@ def extract_boxes(
             continue
 
         seed = int(np.random.default_rng().integers(0, 2**63))
-        beta = max(1837.5, 12.25 * 0.025 * n_pts)
+        beta = max(1837.5, 12.25 * 0.035 * n_pts)
         params = SegmentationParams(
             box_penalty=beta,
             sigma_floor_spacing=0.6,
             patch_dist_sigmas=5.0,  # default 3.0: makes each planar patch thicker so a face won't split in two
             patch_angle_deg=22.0,  # default 15.0: absorbs gentle depth-sensor curvature across a face
             stall_patience=3,
+            extent_percentile=1.0,
             near_fraction=0.0,
             seed=seed,
         )
