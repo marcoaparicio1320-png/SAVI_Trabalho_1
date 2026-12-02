@@ -96,7 +96,7 @@ N_HYPOTHESES = 5  # hipóteses do RANSAC refinadas
 ICP_SCALES = (0.04, 0.02, 0.01, 0.0075)  # ICP fino multi-escala
 SELECT_SCALES = (0.06, 0.04)  # GICP rápido (nuvens grosseiras)
 FITNESS_DIST = 0.015  # distância usada para medir o fitness
-MIN_FITNESS = 0.28  # abaixo disto o par é descartado (a não ser que
+MIN_FITNESS = 0.23  # abaixo disto o par é descartado (a não ser que
 # seja preciso para ligar o grafo)
 
 # Extração da mesa e das caixas
