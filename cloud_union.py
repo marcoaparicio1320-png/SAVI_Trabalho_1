@@ -35,7 +35,10 @@ Passos
    mesa, mais os lados das caixas dentro dessa faixa (normal horizontal). União no
    referencial da câmara 0 e limpeza final.
 
-O paralelo usa threads: funciona igual quando o ficheiro é importado por outro código.
+O paralelo usa processos (multiprocessing, método "spawn"). As nuvens do Open3D não podem
+ser enviadas entre processos, por isso passam como arrays de numpy. No Windows, o ficheiro
+que chama unir_caixas tem de ter `if __name__ == "__main__":` (o main.py já tem), senão
+cada processo novo volta a correr esse ficheiro.
 Não há seed fixa: o RANSAC é aleatório, por isso duas execuções podem dar resultados
 ligeiramente diferentes. O ground_truth.json não é usado: só são precisas as nuvens.
 """
@@ -43,8 +46,9 @@ ligeiramente diferentes. O ground_truth.json não é usado: só são precisas as
 import argparse
 import copy
 import json
+import multiprocessing
+import os
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -109,7 +113,7 @@ SIDE_MAX_UP = 0.5  # |normal · vertical| < 0.5: normal a menos de 30° da horiz
 SIDE_DIST = 0.015  # distância horizontal máxima a um ponto de caixa já encontrado
 SIDE_MIN_HEIGHT = -0.005  # aceita até 0,5 cm abaixo do plano da mesa (ruído)
 
-# Paralelo (threads). None = o Python escolhe pelo número de núcleos
+# Paralelo (processos). None = número de núcleos, no máximo o número de nuvens
 MAX_WORKERS = None
 
 # Otimização da cor
@@ -617,6 +621,66 @@ def correct_colors(pc, s, b):
 
 
 # --------------------------------------------------------------------------------------------
+# Paralelo com multiprocessing
+# As nuvens do Open3D não são "picklable" (não podem ser enviadas para outro processo), por
+# isso vão e voltam como arrays de numpy e são reconstruídas do outro lado. As funções que
+# correm nos processos têm de estar ao nível do módulo, para o "spawn" as encontrar.
+# --------------------------------------------------------------------------------------------
+CLOUD_KEYS = ("obj", "near", "coarse")  # nuvens dentro do dicionário de prepare_cloud
+
+
+def cloud_to_arrays(pc):
+    data = {"points": np.asarray(pc.points).copy()}
+    if pc.has_colors():
+        data["colors"] = np.asarray(pc.colors).copy()
+    if pc.has_normals():
+        data["normals"] = np.asarray(pc.normals).copy()
+    return data
+
+
+def arrays_to_cloud(data):
+    pc = o3d.geometry.PointCloud()
+    pc.points = o3d.utility.Vector3dVector(data["points"])
+    if "colors" in data:
+        pc.colors = o3d.utility.Vector3dVector(data["colors"])
+    if "normals" in data:
+        pc.normals = o3d.utility.Vector3dVector(data["normals"])
+    return pc
+
+
+def pack_cloud_data(D):
+    # dicionário de prepare_cloud -> só numpy (para enviar entre processos)
+    return {k: cloud_to_arrays(v) if k in CLOUD_KEYS else v for k, v in D.items()}
+
+
+def unpack_cloud_data(D):
+    # o inverso de pack_cloud_data
+    return {k: arrays_to_cloud(v) if k in CLOUD_KEYS else v for k, v in D.items()}
+
+
+def init_worker(verbosity):
+    # cada processo novo fica com o mesmo nível de mensagens do Open3D que o principal
+    o3d.utility.set_verbosity_level(o3d.utility.VerbosityLevel(verbosity))
+
+
+def prepare_worker(path):
+    return pack_cloud_data(prepare_cloud(path))
+
+
+def register_worker(S, D):
+    # cada processo tem o seu gerador aleatório (sem seed fixa)
+    return register_pair(
+        unpack_cloud_data(S), unpack_cloud_data(D), np.random.default_rng()
+    )
+
+
+def boxes_worker(path, floor, s, b, T):
+    # caixas de uma vista, com a cor corrigida, já no referencial da câmara 0
+    boxes = extract_boxes(load_cloud(path, MERGE_VOXEL), floor)
+    return cloud_to_arrays(correct_colors(boxes, s, b).transform(T))
+
+
+# --------------------------------------------------------------------------------------------
 # Função principal
 # --------------------------------------------------------------------------------------------
 def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
@@ -641,9 +705,34 @@ def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
             f"São precisas pelo menos 2 nuvens em {scene / 'point_clouds'}"
         )
 
+    # Um só conjunto de processos para os passos 1, 3 e 5 (arrancar processos custa tempo)
+    workers = MAX_WORKERS or min(n, os.cpu_count() or 1)
+    print(f"   {workers} processos em paralelo")
+    ctx = multiprocessing.get_context("spawn")
+    verbosity = int(o3d.utility.get_verbosity_level())
+    # Cada processo do Open3D também usa vários threads (OpenMP). Os núcleos são divididos
+    # pelos processos para não competirem entre si. A variável só é lida quando cada
+    # processo novo arranca; o processo principal não é afetado.
+    old_omp = os.environ.get("OMP_NUM_THREADS")
+    os.environ["OMP_NUM_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
+    try:
+        pool = ctx.Pool(workers, initializer=init_worker, initargs=(verbosity,))
+    finally:
+        if old_omp is None:
+            os.environ.pop("OMP_NUM_THREADS", None)
+        else:
+            os.environ["OMP_NUM_THREADS"] = old_omp
+    with pool:
+        boxes_after, poses = _pipeline(pool, files, n)
+    return _finish(scene, files, boxes_after, poses, mostrar, pasta_saida, t_start)
+
+
+def _pipeline(pool, files, n):
+    # passos 1 a 5; o que é independente vai para os processos do `pool`
+
     # 1. Preparar (em paralelo): referencial de gravidade + descritores + brilho e contraste
-    with ThreadPoolExecutor(MAX_WORKERS) as pool:
-        clouds = list(pool.map(prepare_cloud, files))
+    packed = pool.map(prepare_worker, files)
+    clouds = [unpack_cloud_data(p) for p in packed]
 
     # 2. Otimizar o brilho e o contraste das nuvens, antes do registo
     brightness = np.array([c["brightness"] for c in clouds])
@@ -663,13 +752,10 @@ def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
         pairs.append((0, n - 1))
     pairs = sorted({(min(p), max(p)) for p in pairs})
 
-    def register(pair):
-        i, j = pair
-        # cada par tem o seu gerador aleatório (sem seed fixa)
-        return register_pair(clouds[j], clouds[i], np.random.default_rng())
-
-    with ThreadPoolExecutor(MAX_WORKERS) as pool:
-        registered = list(pool.map(register, pairs))
+    # T_g leva a nuvem j para a nuvem i
+    registered = pool.starmap(
+        register_worker, [(packed[j], packed[i]) for i, j in pairs]
+    )
 
     edges, rejected = {}, {}
     for (i, j), (T_g, fit) in zip(pairs, registered):
@@ -690,16 +776,17 @@ def unir_caixas(caminho_cena, mostrar=False, pasta_saida=None):
     poses = optimize_poses(clouds, edges)
 
     # 5. Extrair as caixas de cada vista (em paralelo) e unir no referencial da câmara 0
-    def boxes_of_view(i):
-        boxes = extract_boxes(load_cloud(files[i], MERGE_VOXEL), clouds[i]["floor"])
-        return correct_colors(boxes, s[i], b[i]).transform(poses[i])
-
-    with ThreadPoolExecutor(MAX_WORKERS) as pool:
-        views = list(pool.map(boxes_of_view, range(n)))
+    views = pool.starmap(
+        boxes_worker,
+        [(files[i], clouds[i]["floor"], s[i], b[i], poses[i]) for i in range(n)],
+    )
     boxes_after = o3d.geometry.PointCloud()
     for view in views:
-        boxes_after += view
+        boxes_after += arrays_to_cloud(view)
+    return boxes_after, poses
 
+
+def _finish(scene, files, boxes_after, poses, mostrar, pasta_saida, t_start):
     # limpeza final: junta os pontos repetidos e tira pontos soltos
     boxes_after = boxes_after.voxel_down_sample(MERGE_VOXEL)
     boxes_after, _ = boxes_after.remove_statistical_outlier(

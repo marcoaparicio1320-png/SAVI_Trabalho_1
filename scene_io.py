@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+RESULT_FILENAME = "result.json"
 CLOUDS_SUBDIR = "point_clouds"
 GT_FILENAME = "ground_truth.json"
 

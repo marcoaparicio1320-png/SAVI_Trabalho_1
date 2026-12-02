@@ -24,6 +24,7 @@ from rich.progress import (
 from rich.table import Table
 
 from scene_io import (
+    RESULT_FILENAME,
     camera_names,
     cloud_files,
     has_ground_truth,
@@ -211,7 +212,7 @@ def run_scene(
     on_stage("writing result")
     names = camera_names(scene)
     result.result_path = write_result(
-        output / f"{scene.name}.json", names, poses, boxes
+        output / scene.name / RESULT_FILENAME, names, poses, boxes
     )
     if use_gt:
         gt = load_ground_truth(scene)
@@ -254,6 +255,11 @@ def run_many(
     show_3d: bool,
     use_gt: bool,
 ) -> list[SceneResult]:
+    if not show_plots:
+        import matplotlib
+
+        matplotlib.use("Agg")
+
     results: list[SceneResult] = []
     with Progress(
         SpinnerColumn(),
@@ -402,7 +408,7 @@ def report(results: list[SceneResult], verbose: bool) -> None:
         where = (
             written[0]
             if len(written) == 1
-            else f"{written[0].parent} ({len(written)} files)"
+            else f"{written[0].parent.parent} ({len(written)} files)"
         )
         console.print(f"[green]{OK_MARK}[/] Result file(s): {where}")
 
