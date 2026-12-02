@@ -120,6 +120,8 @@ O trabalho está organizado em 4 níveis de dificuldade crescente, que vão de u
   </tr>
 </table>
 
+Estas cenas foram obtidas através de um simulador fornecido pelo docente [simulador](https://github.com/miguelriemoliveira/SAVI_26-27/tree/main/Trabalho1/simulator)
+
 ### Cenas adicionais
 
 Para além dos 4 níveis, foram testadas duas cenas extra para aumentar a robustez do programa.
